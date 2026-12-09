@@ -110,11 +110,16 @@ class SerialInstall(unittest.TestCase):
         self.assertNotIn("write-flash", self.calls)
 
     def test_secure_or_unknown_boot_state_never_writes(self):
-        for self.secure_boot in (True, None):
+        for self.secure_boot in (True, 1, None, "0", 0.0):
             with self.subTest(secure_boot=self.secure_boot), self.assertRaises(ValueError):
                 self.run_install()
             self.assertEqual(self.calls, ["info"])
             self.calls.clear()
+
+    def test_numeric_zero_secure_boot_efuse(self):
+        self.seed(OLD, "esp32_zigbee3")
+        self.secure_boot = 0
+        self.assertEqual(self.run_install()["restart"], "requested")
 
     def test_wrong_mac_or_stale_backup_never_writes(self):
         self.mac = "22:34:56:78:9A:BC"

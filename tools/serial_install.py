@@ -67,9 +67,11 @@ def install(call, instance, mac, build, backup, initialize_blank=False):
         raise ValueError("Selecciona una ruta de copia nueva en un directorio privado existente.")
     identity = ("--expected-mac", mac)
     info = wait_job(call, instance, "info", *identity)["device"]
+    # esptool also reports the C6 secure-boot eFuse as the integer 0 or 1.
+    security = [info.get(flag) for flag in ("secure_download", "flash_encryption", "secure_boot")]
     if (info["mac"] != mac or info["chip"] not in {"esp32c5", "esp32c6"}
             or info["flash_size"] != 0x400000
-            or any(info.get(flag) is not False for flag in ("secure_download", "flash_encryption", "secure_boot"))):
+            or any(type(value) not in (bool, int) or value != 0 for value in security)):
         raise ValueError("La placa identificada no corresponde al destino.")
     images = checked_images(build, info["chip"])
     result = wait_job(call, instance, "read-flash", str(backup), *identity)
