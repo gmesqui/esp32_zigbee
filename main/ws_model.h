@@ -16,11 +16,13 @@ void ws_json_append(char **p, char *end, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 void ws_json_append_string(char **p, char *end, const char *value);
 
+void ws_model_append_logical_id(char **p, char *end, uint64_t ieee, uint8_t endpoint);
 void ws_model_append_device_id(char **p, char *end, uint64_t ieee);
+void ws_model_append_compact_inventory(char **p, char *end, const device_record_t *dev, uint8_t logical);
 void ws_model_append_inventory_device(char **p, char *end,
-                                      const device_record_t *dev);
+                                      const device_record_t *dev, uint8_t logical);
 void ws_model_append_state_device(char **p, char *end,
-                                  const device_record_t *dev);
+                                  const device_record_t *dev, uint8_t logical);
 bool ws_model_attr_meta(uint16_t cluster_id, uint16_t attr_id,
                         ws_attr_meta_t *out);
 bool ws_model_append_attr_value_object(char **p, char *end,

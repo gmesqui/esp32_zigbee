@@ -54,6 +54,7 @@ export interface GatewayClientOptions {
   url: string;
   pingIntervalMs: number;
   reconnectDelayMs: number;
+  writeToken?: string;
   commandTimeoutMs: number;
 }
 
@@ -76,6 +77,8 @@ export class GatewayClient extends EventEmitter {
   private nextMsgId = 1;
   private intentionalStop = false;
   private connected = false;
+  private lastMessageAt = 0;
+  private receivedHello = false;
   private connecting = false;
 
   constructor(
@@ -98,6 +101,8 @@ export class GatewayClient extends EventEmitter {
     this.inventoryStream.clear();
     this.stateStream.clear();
     this.socket?.removeAllListeners();
+    // ws emits an asynchronous error when a connecting socket is cancelled.
+    this.socket?.on('error', () => {});
     this.socket?.close();
     this.socket = undefined;
     this.connected = false;
@@ -163,13 +168,18 @@ export class GatewayClient extends EventEmitter {
     }
 
     const socket = new WebSocket(target.connectionUrl, {
-      headers: target.hostHeader ? { Host: target.hostHeader } : undefined,
+      headers: {
+        ...(target.hostHeader ? { Host: target.hostHeader } : {}),
+        ...(this.options.writeToken ? { Authorization: `Bearer ${this.options.writeToken}` } : {}),
+      },
     });
     this.socket = socket;
 
     socket.on('open', () => {
       this.connecting = false;
       this.connected = true;
+      this.lastMessageAt = Date.now();
+      this.receivedHello = false;
       this.logger.info('Gateway WS conectado');
       this.emit('connected');
       this.sendHello();
@@ -197,6 +207,8 @@ export class GatewayClient extends EventEmitter {
   private handleDisconnect(reason?: string): void {
     this.connecting = false;
     this.clearPingTimer();
+    this.inventoryStream.clear();
+    this.stateStream.clear();
     this.rejectAllPending(reason ? `Gateway disconnected: ${reason}` : 'Gateway disconnected');
 
     if (this.connected) {
@@ -238,6 +250,11 @@ export class GatewayClient extends EventEmitter {
         return;
       }
 
+      if (!this.receivedHello || Date.now()-this.lastMessageAt > 2*this.options.pingIntervalMs) {
+        this.socket?.terminate();
+        return;
+      }
+      if (this.inventoryStream.size || this.stateStream.size) this.requestResync();
       this.send({
         type: 'ping',
         msg_id: this.allocateMsgId(),
@@ -322,8 +339,10 @@ export class GatewayClient extends EventEmitter {
       return;
     }
 
+    this.lastMessageAt = Date.now();
     switch (message.type) {
       case 'hello_ack':
+        this.receivedHello = true;
         this.emit('hello', (message.data as Record<string, unknown>) ?? {});
         break;
       case 'inventory_chunk':
@@ -370,6 +389,9 @@ export class GatewayClient extends EventEmitter {
     data: { stream_id: string; generation: number; index: number; final: boolean; devices: TItem[] },
     onComplete: (devices: TItem[], generation: number) => void,
   ): void {
+    if (!data || !Array.isArray(data.devices) || !Number.isInteger(data.index) || data.index < 0 ||
+        data.index > 512 || typeof data.stream_id !== 'string' || typeof data.final !== 'boolean') return;
+    if (!streams.has(data.stream_id)) streams.clear();
     const existing = streams.get(data.stream_id) ?? {
       streamId: data.stream_id,
       generation: data.generation,
@@ -420,7 +442,7 @@ export class GatewayClient extends EventEmitter {
     clearTimeout(pending.timer);
     this.pendingCommands.delete(replyTo);
 
-    if (result.status === 'ok' && result.applied) {
+    if (result.status === 'ok' && result.applied === true && result.confirmed === true) {
       pending.resolve(result);
       return;
     }

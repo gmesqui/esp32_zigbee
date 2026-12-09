@@ -171,6 +171,8 @@ uint16_t dm_slot_generation(uint8_t idx);
 /** Get existing device or allocate a new slot.
  *  If new, initialises the record with ieee+nwk and state=NEW.
  *  Returns NULL if the table is full. */
+/** Restore the physical NVS slot so later writes and removals target its key. */
+device_record_t *dm_restore_slot(uint8_t idx, uint64_t ieee, uint16_t nwk_addr);
 device_record_t *dm_get_or_create(uint64_t ieee, uint16_t nwk_addr);
 
 /** Update the NWK address for an existing device (e.g. after rejoin).

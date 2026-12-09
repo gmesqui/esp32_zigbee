@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
+set(PROJECT_VER "coord-20261201.1")
 set(EXCLUDE_COMPONENTS mqtt)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(esp32_zigbee3)

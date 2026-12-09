@@ -136,7 +136,7 @@ static size_t serialise(uint8_t idx)
 // Deserialise from s_blob into the device table. Returns true on success.
 // ---------------------------------------------------------------------------
 
-static bool deserialise(const uint8_t *blob, size_t len)
+static bool deserialise(uint8_t slot, const uint8_t *blob, size_t len)
 {
     if (len < sizeof(nvs_dev_hdr_t)) return false;
 
@@ -150,7 +150,7 @@ static bool deserialise(const uint8_t *blob, size_t len)
     }
 
     // Get or create device entry
-    device_record_t *d = dm_get_or_create(hdr->ieee_addr, hdr->nwk_addr);
+    device_record_t *d = dm_restore_slot(slot, hdr->ieee_addr, hdr->nwk_addr);
     if (!d) return false;
 
     // Restore identity
@@ -323,6 +323,7 @@ bool nvs_cache_load(void)
 
     ZB_LOG("NVS cache: loading %u device(s)", count);
     int loaded = 0;
+    uint32_t duplicates = 0;
 
     for (int i = 0; i < MAX_DEVICES; i++) {
         char key[16];
@@ -330,13 +331,27 @@ bool nvs_cache_load(void)
         size_t blob_len = MAX_BLOB_SIZE;
         err = nvs_get_blob(handle, key, s_blob, &blob_len);
         if (err == ESP_OK) {
-            if (deserialise(s_blob, blob_len)) {
+            // Older versions compacted RAM on boot and could write the same IEEE
+            // under two keys. Keep the first restored identity, prune the stale key.
+            if (blob_len >= sizeof(nvs_dev_hdr_t)) {
+                nvs_dev_hdr_t hdr;
+                memcpy(&hdr, s_blob, sizeof(hdr));
+                if (hdr.cache_ver == NVS_CACHE_VERSION && dm_find_by_ieee(hdr.ieee_addr)) {
+                    duplicates |= UINT32_C(1) << i;
+                    continue;
+                }
+            }
+            if (deserialise((uint8_t)i, s_blob, blob_len)) {
                 loaded++;
             }
         }
     }
 
     nvs_close(handle);
+    for (unsigned i = 0; duplicates && i < MAX_DEVICES; ++i) {
+        if (duplicates & (UINT32_C(1) << i))
+            nvs_cache_delete_device((uint8_t)i);
+    }
     ZB_LOG("NVS cache: loaded %d device(s)", loaded);
     return loaded > 0;
 }

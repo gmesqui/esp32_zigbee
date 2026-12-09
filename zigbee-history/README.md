@@ -28,3 +28,9 @@ representa con una banda sombreada y una línea cortada. Se registran, entre otr
 los periodos en que la aplicación estuvo detenida, no hubo conexión con el puente,
 el sensor no era accesible o la serie se pausó. La ausencia de cambios no crea por
 sí sola una banda: sólo se muestran causas de comunicación o captura confirmadas.
+
+## Compatibilidad de las medidas
+
+Desde el firmware `coord-20261201.1`, el coordinador convierte la iluminancia logarítmica Zigbee a lux y publica la presión en hPa. Con firmware anterior se guardaba el entero de iluminancia, etiquetado como lux, y la presión con un valor diez veces menor que el indicado por su etiqueta hPa. Las filas existentes carecen de versión de firmware por muestra. El colector conserva sus valores originales. Antes de corregir una serie antigua, identifica unidad, procedencia e intervalo con el registro del equipo y trabaja sobre una copia de la base de datos.
+
+Si el coordinador descarta eventos por falta de espacio, el histórico marca el intervalo afectado. Una captura completa posterior restablece el último estado observado. Los cambios intermedios que nunca llegaron quedan dentro de la banda. Las desconexiones de un dispositivo físico se aplican también a las series de sus endpoints.

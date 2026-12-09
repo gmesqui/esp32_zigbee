@@ -1,3 +1,4 @@
+#include "gateway_access.h"
 #include "ws_transport.h"
 #include "coordinator_ota.h"
 
@@ -66,6 +67,7 @@ typedef struct {
     bool in_use;
     bool broadcast;
     int target_sockfd;
+    uint32_t target_session;
     ws_tx_priority_t priority;
     TickType_t enqueued_tick;
     uint32_t seq;
@@ -75,6 +77,7 @@ typedef struct {
 typedef struct {
     bool broadcast;
     int sockfd;
+    uint32_t session;
 } ws_send_ctx_t;
 
 typedef struct {
@@ -93,6 +96,7 @@ typedef struct {
 
 static ws_tx_msg_t s_tx_queue[WS_TX_QUEUE_LEN];
 static SemaphoreHandle_t s_tx_lock;
+static SemaphoreHandle_t s_send_done;
 static uint8_t s_tx_count;
 static uint32_t s_tx_seq;
 static ws_tx_metrics_t s_metrics;
@@ -294,6 +298,18 @@ static const char *tx_priority_name(ws_tx_priority_t priority)
     }
 }
 
+static bool schedule_inventory_refresh(void);
+static int64_t s_capture_loss_since_us;
+
+static void record_capture_loss(void)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_refresh_lock);
+    if (!s_capture_loss_since_us) s_capture_loss_since_us = now;
+    portEXIT_CRITICAL(&s_refresh_lock);
+    schedule_inventory_refresh();
+}
+
 static void tx_record_drop_locked(ws_tx_priority_t priority)
 {
     switch (priority) {
@@ -409,49 +425,50 @@ static void purge_tx_queue_for(int sockfd)
     xSemaphoreGive(s_tx_lock);
 }
 
-static bool send_payload_to_session(const char *payload,
-                                    const ws_client_session_snapshot_t *session)
+typedef struct {
+    ws_client_session_snapshot_t target;
+    httpd_ws_frame_t frame;
+    esp_err_t result;
+} session_send_t;
+
+// The HTTP server owns socket lifetime. Match the session inside its work
+// callback immediately before sending, not just before queueing that callback.
+static void send_on_http_task(void *arg)
 {
-    if (!payload || payload[0] == '\0' || !session ||
-        !session->active || !session->server) {
-        return false;
-    }
-
-    if (httpd_ws_get_fd_info(session->server, session->sockfd) !=
-        HTTPD_WS_CLIENT_WEBSOCKET) {
-        if (ws_client_session_close(session->sockfd)) {
-            ZB_LOG("WS TX stale session fd=%d closed", session->sockfd);
+    session_send_t *send = arg;
+    ws_client_session_snapshot_t current;
+    int fd = send->target.sockfd;
+    if (ws_client_session_get(fd, &current) &&
+        ws_client_session_is_target(&current, fd, send->target.session_id) &&
+        httpd_ws_get_fd_info(current.server, fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        send->result = httpd_ws_send_frame_async(current.server, fd, &send->frame);
+        if (send->result != ESP_OK) {
+            ws_client_session_close(fd);
+            httpd_sess_trigger_close(current.server, fd);
         }
-        return false;
     }
+    xSemaphoreGive(s_send_done);
+}
 
-    httpd_ws_frame_t frame = {
-        .final = true,
-        .fragmented = false,
-        .type = HTTPD_WS_TYPE_TEXT,
-        .payload = (uint8_t *)payload,
-        .len = strlen(payload),
+static bool send_payload_to_session(const char *payload, const ws_client_session_snapshot_t *session)
+{
+    if (!payload || !payload[0] || !session || !session->active || !session->server) return false;
+    session_send_t send = {
+        .target = *session,
+        .frame = {.final = true, .type = HTTPD_WS_TYPE_TEXT,
+                  .payload = (uint8_t *)payload, .len = strlen(payload)},
+        .result = ESP_FAIL,
     };
-
-    int64_t send_start_us = esp_timer_get_time();
-    esp_err_t err = httpd_ws_send_data(session->server, session->sockfd, &frame);
-    uint32_t send_ms =
-        (uint32_t)((esp_timer_get_time() - send_start_us) / 1000);
-    if (send_ms >= WS_SEND_TIME_WARN_MS) {
-        ZB_LOG("WS TX slow send type=%s bytes=%u duration_ms=%lu",
-               payload_type(payload), (unsigned)frame.len,
-               (unsigned long)send_ms);
-    }
-
-    if (err != ESP_OK) {
-        ZB_LOG("WS TX failed fd=%d err=0x%X, closing session",
-               session->sockfd, err);
-        httpd_sess_trigger_close(session->server, session->sockfd);
-        ws_client_session_close(session->sockfd);
-        return false;
-    }
-
-    return true;
+    int64_t started = esp_timer_get_time();
+    if (httpd_queue_work(session->server, send_on_http_task, &send) != ESP_OK) return false;
+    // ws_task is the sole producer of synchronous sends, and owns the frame
+    // and payload until the server has completed this specific callback.
+    xSemaphoreTake(s_send_done, portMAX_DELAY);
+    uint32_t elapsed = (uint32_t)((esp_timer_get_time() - started)/1000);
+    if (elapsed >= WS_SEND_TIME_WARN_MS)
+        ZB_LOG("WS TX slow send type=%s bytes=%u duration_ms=%lu", payload_type(payload),
+               (unsigned)send.frame.len, (unsigned long)elapsed);
+    return send.result == ESP_OK;
 }
 
 static bool send_payload_now(const char *payload, void *ctx)
@@ -467,7 +484,7 @@ static bool send_payload_now(const char *payload, void *ctx)
         size_t count = ws_client_session_collect(sessions,
                                                  WS_CLIENT_SESSION_MAX);
         for (size_t i = 0; i < count; i++) {
-            if (sessions[i].sockfd == send_ctx->sockfd) {
+            if (ws_client_session_is_target(&sessions[i], send_ctx->sockfd, send_ctx->session)) {
                 return send_payload_to_session(payload, &sessions[i]);
             }
         }
@@ -533,6 +550,7 @@ static void tx_store_locked(int idx, const char *payload, size_t len,
     s_tx_queue[idx].in_use = true;
     s_tx_queue[idx].broadcast = !send_ctx || send_ctx->broadcast;
     s_tx_queue[idx].target_sockfd = send_ctx ? send_ctx->sockfd : -1;
+    s_tx_queue[idx].target_session = send_ctx ? send_ctx->session : 0;
     s_tx_queue[idx].priority = priority;
     s_tx_queue[idx].enqueued_tick = xTaskGetTickCount();
     s_tx_queue[idx].seq = ++s_tx_seq;
@@ -579,6 +597,7 @@ static bool enqueue_payload_prio(const char *payload, ws_tx_priority_t priority,
 
     if (!s_tx_lock || xSemaphoreTake(s_tx_lock, lock_wait) != pdTRUE) {
         tx_record_drop_unlocked(priority);
+        record_capture_loss();
         ZB_LOG("WS TX queue busy after %lu ms, drop priority=%s type=%s",
                (unsigned long)pdTICKS_TO_MS(lock_wait),
                tx_priority_name(priority), payload_type(payload));
@@ -592,8 +611,10 @@ static bool enqueue_payload_prio(const char *payload, ws_tx_priority_t priority,
         if (evict_idx >= 0) {
             ws_tx_priority_t evicted_priority = s_tx_queue[evict_idx].priority;
             if (evicted_priority == WS_TX_PRIORITY_TELEMETRY) {
+                record_capture_loss();
                 s_metrics.evicted_telemetry++;
             } else if (evicted_priority == WS_TX_PRIORITY_STRUCTURAL) {
+                record_capture_loss();
                 s_metrics.evicted_structural++;
             }
             ZB_LOG("WS TX queue full: evict priority=%s type=%s for priority=%s",
@@ -605,6 +626,7 @@ static bool enqueue_payload_prio(const char *payload, ws_tx_priority_t priority,
             idx = evict_idx;
         } else {
             tx_record_drop_locked(priority);
+            record_capture_loss();
             ZB_LOG("WS TX queue full: drop priority=%s type=%s drops t/s/c=%lu/%lu/%lu",
                    tx_priority_name(priority), payload_type(payload),
                    (unsigned long)s_metrics.dropped_telemetry,
@@ -715,7 +737,7 @@ static bool schedule_inventory_refresh(void)
     portENTER_CRITICAL(&s_refresh_lock);
     bool already_pending = s_inventory_refresh_pending;
     s_inventory_refresh_pending = true;
-    s_inventory_refresh_due_tick =
+    if (!already_pending) s_inventory_refresh_due_tick =
         xTaskGetTickCount() + pdMS_TO_TICKS(WS_REFRESH_DELAY_MS);
     portEXIT_CRITICAL(&s_refresh_lock);
 
@@ -750,12 +772,16 @@ static void send_inventory_refresh_now(void)
         return;
     }
 
-    ZB_LOG("WS inventory refresh: sending fragmented inventory");
-    bool ok = ws_protocol_send_inventory_stream(send_payload_now, NULL);
-
-    ZB_LOG("WS inventory refresh: sending state snapshot");
-    ok = ws_protocol_send_state_stream(send_payload_now, NULL) && ok;
-
+    portENTER_CRITICAL(&s_refresh_lock);
+    int64_t lost = s_capture_loss_since_us;
+    s_capture_loss_since_us = 0;
+    portEXIT_CRITICAL(&s_refresh_lock);
+    if (lost) {
+        int64_t age_ms = (esp_timer_get_time()-lost)/1000;
+        ws_protocol_send_capture_gap(send_payload_now,NULL,age_ms > UINT32_MAX ? UINT32_MAX : (uint32_t)age_ms);
+    }
+    bool ok = ws_protocol_send_snapshot(send_payload_now, NULL);
+    if (!ok) schedule_inventory_refresh();
     ZB_LOG("WS inventory refresh: %s", ok ? "complete" : "failed");
 }
 
@@ -775,6 +801,7 @@ static void drain_tx_queue(void)
         ws_send_ctx_t send_ctx = {
             .broadcast = msg.broadcast,
             .sockfd = msg.target_sockfd,
+            .session = msg.target_session,
         };
         if (send_payload_now(msg.payload, &send_ctx)) {
             s_metrics.sent++;
@@ -791,13 +818,17 @@ static void start_autonomous_debug_stream(void)
     size_t count = take_bootstrap_fds(fds, WS_CLIENT_SESSION_MAX);
 
     for (size_t i = 0; i < count; i++) {
+        ws_client_session_snapshot_t session;
+        if (!ws_client_session_get(fds[i], &session)) continue;
         ws_send_ctx_t send_ctx = {
             .broadcast = false,
             .sockfd = fds[i],
+            .session = session.session_id,
         };
         ZB_LOG("WS autonomous sync: begin fd=%d (no client hello required)",
                fds[i]);
-        bool ok = ws_protocol_send_bootstrap(send_payload_now, &send_ctx);
+        bool ok = ws_protocol_send_bootstrap(send_payload_now, &send_ctx, session.session_id);
+        if (!ok) schedule_inventory_refresh();
         ZB_LOG("WS autonomous sync fd=%d: %s", fds[i],
                ok ? "complete" : "failed");
         if (ok) {
@@ -810,9 +841,12 @@ static void start_autonomous_debug_stream(void)
 static esp_err_t ws_recv_text(httpd_req_t *req)
 {
     int sockfd = httpd_req_to_sockfd(req);
+    ws_client_session_snapshot_t session;
+    if (!ws_client_session_get(sockfd, &session)) return ESP_FAIL;
     ws_send_ctx_t reply_ctx = {
         .broadcast = false,
         .sockfd = sockfd,
+        .session = session.session_id,
     };
     httpd_ws_frame_t frame = {
         .type = HTTPD_WS_TYPE_TEXT,
@@ -826,7 +860,6 @@ static esp_err_t ws_recv_text(httpd_req_t *req)
     if (frame.type == HTTPD_WS_TYPE_CLOSE) {
         if (ws_client_session_close(sockfd)) {
             purge_tx_queue_for(sockfd);
-            clear_inventory_refresh();
             ZB_LOG("WS client close frame fd=%d", sockfd);
             log_tx_metrics("close_frame");
         }
@@ -861,7 +894,7 @@ static esp_err_t ws_recv_text(httpd_req_t *req)
 
     buf[frame.len] = '\0';
     ZB_LOG("WS RX text frame bytes=%u", (unsigned)frame.len);
-    ws_protocol_handle_text(buf, enqueue_payload_auto, &reply_ctx);
+    ws_protocol_receive(buf, enqueue_payload_auto, &reply_ctx, &session);
     free(buf);
     return ESP_OK;
 }
@@ -871,7 +904,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
     int sockfd = httpd_req_to_sockfd(req);
 
     if (req->method == HTTP_GET) {
-        if (!ws_client_session_open(s_server, sockfd)) {
+        if (!ws_client_session_open(s_server, sockfd, gateway_can_write(req))) {
             ZB_LOG("WS client rejected fd=%d: session table full", sockfd);
             httpd_sess_trigger_close(s_server, sockfd);
             return ESP_OK;
@@ -900,7 +933,6 @@ static void ws_close_fn(httpd_handle_t hd, int sockfd)
 
     if (ws_client_session_close(sockfd)) {
         purge_tx_queue_for(sockfd);
-        clear_inventory_refresh();
         ZB_LOG("WS client disconnected fd=%d", sockfd);
         log_tx_metrics("disconnect");
     }
@@ -960,7 +992,9 @@ static const char s_web_index_html[] =
 "{v:'UTC12',l:'UTC-12:00 - fija'},{v:'UTC11',l:'UTC-11:00 - fija'},{v:'HST10',l:'UTC-10:00 - Hawai (HST)'},{v:'UTC9:30',l:'UTC-09:30 - fija'},{v:'AKST9AKDT,M3.2.0,M11.1.0',l:'UTC-09:00 / -08:00 - Alaska'},{v:'PST8PDT,M3.2.0,M11.1.0',l:'UTC-08:00 / -07:00 - Pacifico'},{v:'MST7MDT,M3.2.0,M11.1.0',l:'UTC-07:00 / -06:00 - Montana'},{v:'MST7',l:'UTC-07:00 - Arizona/MST fija'},{v:'CST6CDT,M3.2.0,M11.1.0',l:'UTC-06:00 / -05:00 - Central US'},{v:'EST5EDT,M3.2.0,M11.1.0',l:'UTC-05:00 / -04:00 - Este US'},{v:'EST5',l:'UTC-05:00 - EST fija'},{v:'UTC4',l:'UTC-04:00 - fija'},{v:'UTC3:30',l:'UTC-03:30 - fija'},{v:'UTC3',l:'UTC-03:00 - fija'},{v:'UTC2',l:'UTC-02:00 - fija'},{v:'UTC1',l:'UTC-01:00 - fija'},"
 "{v:'UTC0',l:'UTC+00:00 - UTC/GMT'},{v:'GMT0BST,M3.5.0/1,M10.5.0',l:'UTC+00:00 / +01:00 - Reino Unido'},{v:'WET0WEST,M3.5.0/1,M10.5.0',l:'UTC+00:00 / +01:00 - Europa oeste'},"
 "{v:'UTC-1',l:'UTC+01:00 - fija'},{v:'CET-1CEST,M3.5.0,M10.5.0/3',l:'UTC+01:00 / +02:00 - Europa central'},{v:'UTC-2',l:'UTC+02:00 - fija'},{v:'EET-2EEST,M3.5.0/3,M10.5.0/4',l:'UTC+02:00 / +03:00 - Europa este'},{v:'UTC-3',l:'UTC+03:00 - fija'},{v:'UTC-3:30',l:'UTC+03:30 - fija'},{v:'UTC-4',l:'UTC+04:00 - fija'},{v:'UTC-4:30',l:'UTC+04:30 - fija'},{v:'UTC-5',l:'UTC+05:00 - fija'},{v:'UTC-5:30',l:'UTC+05:30 - India'},{v:'UTC-5:45',l:'UTC+05:45 - Nepal'},{v:'UTC-6',l:'UTC+06:00 - fija'},{v:'UTC-6:30',l:'UTC+06:30 - fija'},{v:'UTC-7',l:'UTC+07:00 - fija'},{v:'UTC-8',l:'UTC+08:00 - fija'},{v:'UTC-8:45',l:'UTC+08:45 - fija'},{v:'JST-9',l:'UTC+09:00 - Japon/Corea'},{v:'UTC-9:30',l:'UTC+09:30 - fija'},{v:'ACST-9:30ACDT,M10.1.0,M4.1.0/3',l:'UTC+09:30 / +10:30 - Australia central'},{v:'UTC-10',l:'UTC+10:00 - fija'},{v:'AEST-10AEDT,M10.1.0,M4.1.0/3',l:'UTC+10:00 / +11:00 - Australia este'},{v:'UTC-10:30',l:'UTC+10:30 - fija'},{v:'UTC-11',l:'UTC+11:00 - fija'},{v:'UTC-12',l:'UTC+12:00 - fija'},{v:'NZST-12NZDT,M9.5.0,M4.1.0/3',l:'UTC+12:00 / +13:00 - Nueva Zelanda'},{v:'UTC-12:45',l:'UTC+12:45 - fija'},{v:'UTC-13',l:'UTC+13:00 - fija'},{v:'UTC-14',l:'UTC+14:00 - fija'}];"
-"async function j(url,opt){const r=await fetch(url,opt);if(!r.ok)throw new Error(await r.text()||r.status);return r.json();}"
+"let operatorKey='';"
+"async function getOperatorKey(){if(operatorKey)return operatorKey;const dialog=document.createElement('dialog');dialog.innerHTML='<form method=\"dialog\"><label>Token del coordinador <input type=\"password\" maxlength=\"64\" required autofocus></label><button value=\"ok\">Autorizar</button><button value=\"cancel\" formnovalidate>Cancelar</button></form>';document.body.append(dialog);dialog.showModal();await new Promise(r=>dialog.addEventListener('close',r,{once:true}));const key=dialog.returnValue==='ok'?dialog.querySelector('input').value.trim():'';dialog.remove();if(!/^[a-f0-9]{64}$/.test(key))throw new Error('Se requiere el token de la consola f\u00edsica (k)');return operatorKey=key;}"
+"async function j(url,opt={}){if(opt.method&&opt.method!=='GET')opt={...opt,headers:{...opt.headers,Authorization:'Bearer '+await getOperatorKey()}};const r=await fetch(url,opt);if(r.status===401)operatorKey='';if(!r.ok)throw new Error(await r.text()||r.status);return r.json();}"
 "function esc(v){return String(v==null?'':v).replace(/[&<>'\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',\"'\":'&#39;','\"':'&quot;'}[c]));}"
 "function setMsg(t){document.getElementById('msg').textContent=t||'';}"
 "function metric(label,value,cls){return `<div class=\"metric\"><div class=\"label\">${label}</div><div class=\"value ${cls||''}\">${value}</div></div>`}"
@@ -973,7 +1007,8 @@ static const char s_web_index_html[] =
 "function hex(n){return n==null?'-':'0x'+Number(n).toString(16).toUpperCase()}"
 "function hex16(n){return n==null?'-':'0x'+Number(n).toString(16).padStart(4,'0').toUpperCase()}"
 "function clusters(a){return (a||[]).map(x=>'0x'+Number(x).toString(16).padStart(4,'0').toUpperCase()).join(', ')||'-'}"
-"function detail(d){let eps=(d.endpoints||[]).map(e=>`EP ${e.id} ${esc(e.device_type)}<br>in: ${clusters(e.in_clusters)}<br>out: ${clusters(e.out_clusters)}`).join('<hr>')||'-';let st=d.stats||{};let rp=d.reporting||{};return `<details class=\"detail\"><summary>Detalle</summary><div>${eps}<hr>reporting ${rp.received||0}/${rp.expected||0}, fallos ${rp.failed||0}<br>reports ${st.report_attr_ok||0}, unchanged ${st.report_attr_unchanged||0}, read ok/fail ${st.read_rsp_ok||0}/${st.read_rsp_fail||0}</div></details>`}"
+"const openDeviceDetails=new Set();let lastDeviceRows=null;"
+"function detail(d){let eps=(d.endpoints||[]).map(e=>`EP ${e.id} ${esc(e.device_type)}<br>in: ${clusters(e.in_clusters)}<br>out: ${clusters(e.out_clusters)}`).join('<hr>')||'-';let st=d.stats||{};let rp=d.reporting||{};return `<details class=\"detail\" data-ieee=\"${esc(d.ieee)}\"><summary>Detalle</summary><div>${eps}<hr>reporting ${rp.received||0}/${rp.expected||0}, fallos ${rp.failed||0}<br>reports ${st.report_attr_ok||0}, unchanged ${st.report_attr_unchanged||0}, read ok/fail ${st.read_rsp_ok||0}/${st.read_rsp_fail||0}</div></details>`}"
 "function passFilter(d,q,f){let hay=(d.name+' '+d.ieee+' '+(d.model||'')+' '+(d.manufacturer||'')).toLowerCase();if(q&&hay.indexOf(q)<0)return false;if(f==='online')return d.online;if(f==='offline')return !d.online;if(f==='sleepy')return d.is_sleepy;if(f==='router')return !d.is_sleepy;if(f==='reporting')return !d.reporting||!d.reporting.configured||d.reporting.in_progress;return true}"
 "function deviceById(id){id=String(id||'').toLowerCase();return (lastStatus&&lastStatus.devices||[]).find(d=>String(d.ieee).toLowerCase()===id)}"
 "function editingDeviceName(){let el=document.activeElement;return el&&el.tagName==='INPUT'&&(el.id==='deviceName'||el.id.indexOf('name_')===0)}"
@@ -981,7 +1016,12 @@ static const char s_web_index_html[] =
 "function fillConfigForm(force){if(!cfg||(!force&&configDirty))return;document.getElementById('mdns_hostname').value=cfg.mdns_hostname;document.getElementById('mdns_instance').value=cfg.mdns_instance;document.getElementById('ntp_server').value=cfg.ntp_server;ensureTimezoneOption(cfg.timezone);document.getElementById('timezone').value=cfg.timezone;document.getElementById('permit_join_duration_s').value=cfg.permit_join_duration_s;document.getElementById('report_always_on_max_s').value=cfg.report_always_on_max_s;document.getElementById('report_sleepy_max_s').value=cfg.report_sleepy_max_s;document.getElementById('presence_probe_grace_s').value=cfg.presence_probe_grace_s;document.getElementById('presence_offline_grace_s').value=cfg.presence_offline_grace_s;configDirty=false}"
 "function attrRows(d){let r=d.readings||{};let rows=Object.keys(r).map(k=>{let x=r[k];return `<tr><td>${esc(k)}</td><td>${esc(x.value)}${x.unit?' '+esc(x.unit):''}</td><td>${x.endpoint||'-'}</td><td>${hex(x.cluster_id)}</td><td>${hex(x.attr_id)}</td><td>${ago(x.ts||0)}</td></tr>`}).join('');let raw=(d.attrs||[]).map(a=>`<tr><td>raw</td><td>${esc(a.raw)}</td><td>${a.endpoint}</td><td>${hex(a.cluster_id)}</td><td>${hex(a.attr_id)} / t ${hex(a.attr_type)}</td><td>${ago(a.ts||0)}</td></tr>`).join('');return rows+raw}"
 "function endpointRows(d){return (d.endpoints||[]).map(e=>`<tr><td>${e.id}</td><td>${hex(e.profile_id)}</td><td>${hex(e.device_id)}<br>${esc(e.device_type)}</td><td>${clusters(e.in_clusters)}</td><td>${clusters(e.out_clusters)}</td></tr>`).join('')}"
-"function renderDevices(){let s=lastStatus;if(!s||editingDeviceName())return;let q=document.getElementById('deviceSearch').value.toLowerCase();let f=document.getElementById('deviceFilter').value;let rows=s.devices.filter(d=>passFilter(d,q,f)).map((d,i)=>`<tr><td><a href=\"/device?id=${encodeURIComponent(d.ieee)}\">${esc(d.name)}</a>${detail(d)}</td><td>${esc(d.ieee)}</td><td class=\"${d.online?'ok':'bad'}\">${d.online?'online':'offline'} / ${esc(d.state)}<br>reporting: ${reportingLabel(d.reporting)}<br>${d.is_sleepy?'sleepy':'router'}</td><td>${readings(d)}</td><td>${esc(d.manufacturer||'-')} ${esc(d.model||'')}<br>${esc(d.power_source||'')}</td><td><div class=\"rename\"><input id=\"name_${i}\" value=\"${esc(d.name)}\"><button class=\"small\" onclick=\"renameDev('${d.ieee}',document.getElementById('name_${i}').value)\">Guardar</button></div><div class=\"actions\"><a class=\"small\" href=\"/device?id=${encodeURIComponent(d.ieee)}\">Abrir</a><button class=\"small secondary\" onclick=\"devAction('/api/device/reinterview','${d.ieee}')\">Re-entrevistar</button><button class=\"small secondary\" onclick=\"devAction('/api/device/configure','${d.ieee}')\">Reporting</button></div></td></tr>`).join('');document.getElementById('devices').innerHTML=rows||'<tr><td colspan=\"6\">Sin dispositivos</td></tr>'}"
+"function renderDevices(){let s=lastStatus;if(!s||editingDeviceName())return;let q=document.getElementById('deviceSearch').value.toLowerCase();let f=document.getElementById('deviceFilter').value;let rows=s.devices.filter(d=>passFilter(d,q,f)).map((d,i)=>`<tr><td><a href=\"/device?id=${encodeURIComponent(d.ieee)}\">${esc(d.name)}</a>${detail(d)}</td><td>${esc(d.ieee)}</td><td class=\"${d.online?'ok':'bad'}\">${d.online?'online':'offline'} / ${esc(d.state)}<br>reporting: ${reportingLabel(d.reporting)}<br>${d.is_sleepy?'sleepy':'router'}</td><td>${readings(d)}</td><td>${esc(d.manufacturer||'-')} ${esc(d.model||'')}<br>${esc(d.power_source||'')}</td><td><div class=\"rename\"><input id=\"name_${i}\" value=\"${esc(d.name)}\"><button class=\"small\" onclick=\"renameDev('${d.ieee}',document.getElementById('name_${i}').value)\">Guardar</button></div><div class=\"actions\"><a class=\"small\" href=\"/device?id=${encodeURIComponent(d.ieee)}\">Abrir</a><button class=\"small secondary\" onclick=\"devAction('/api/device/reinterview','${d.ieee}')\">Re-entrevistar</button><button class=\"small secondary\" onclick=\"devAction('/api/device/configure','${d.ieee}')\">Reporting</button></div></td></tr>`).join('');"
+"if(rows===lastDeviceRows)return;let table=document.getElementById('devices');"
+"for(const el of table.querySelectorAll('details[data-ieee]')){if(el.open)openDeviceDetails.add(el.dataset.ieee);else openDeviceDetails.delete(el.dataset.ieee)}"
+"table.innerHTML=rows||'<tr><td colspan=\"6\">Sin dispositivos</td></tr>';"
+"for(const el of table.querySelectorAll('details[data-ieee]'))el.open=openDeviceDetails.has(el.dataset.ieee);"
+"lastDeviceRows=rows;}"
 "function renderEvents(){let s=lastStatus;if(!s)return;document.getElementById('events').innerHTML=(s.events||[]).map(e=>`<div class=\"event\"><span>${ago(e.ts)}</span><span>${esc(e.type)}</span><span>${esc(e.name||e.device_id||'sistema')} ${e.status?'- '+esc(e.status):''}${e.duration!=null?' ('+e.duration+'s)':''}</span></div>`).join('')||'<div class=\"msg\">Sin eventos recientes</div>'}"
 "function renderSystem(){let s=lastStatus;if(!s)return;let y=s.system||{};let rows=[['Firmware',esc((y.app_name||'app')+' '+(y.app_version||''))],['IDF',esc(y.idf_version||'-')],['Build',esc((y.build_date||'-')+' '+(y.build_time||''))],['Reset',esc(y.reset_reason||'-')],['Heap libre',bytes(y.free_heap)],['Heap interno',bytes(y.free_internal_heap)],['Heap minimo',bytes(y.min_free_heap)],['Particion',esc(y.partition_label||'-')+' / '+bytes(y.partition_size)+' @ '+hex(y.partition_address)]];document.getElementById('systemDiag').innerHTML=rows.map(x=>`<div><span class=\"label\">${x[0]}</span><strong>${x[1]}</strong></div>`).join('')}"
 "function panel(rows){return rows.map(x=>`<div><span class=\"label\">${x[0]}</span><strong>${x[1]}</strong></div>`).join('')}"
@@ -1040,12 +1080,12 @@ static const char s_web_index_html[] =
 "document.getElementById('timeResync').onclick=()=>postAction('/api/time/resync','Sincronizacion iniciada');"
 "document.getElementById('configureAll').onclick=()=>postAction('/api/device/configure-all','Reporting global enviado');"
 "document.getElementById('closeWs').onclick=()=>postAction('/api/actions/close-ws','WebSocket cerrado');"
-"document.getElementById('eraseCache').onclick=()=>confirm('Borrar cache de dispositivos?')&&postAction('/api/actions/erase-device-cache','Cache borrada');"
+"document.getElementById('eraseCache').onclick=()=>confirm('Borrar cache de dispositivos?')&&postAction('/api/actions/erase-device-cache','Cache borrada','erase-device-cache');"
 "document.getElementById('reboot').onclick=()=>confirm('Reiniciar ESP32?')&&postAction('/api/actions/reboot','Reiniciando');"
-"document.getElementById('zbReset').onclick=()=>confirm('Resetear red Zigbee y cache? Los dispositivos tendran que volver a unirse.')&&postAction('/api/actions/zigbee-factory-reset','Reset Zigbee iniciado');"
+"document.getElementById('zbReset').onclick=()=>confirm('Resetear red Zigbee y cache? Los dispositivos tendran que volver a unirse.')&&postAction('/api/actions/zigbee-factory-reset','Reset Zigbee iniciado','zigbee-factory-reset');"
 "async function renameDev(id,name){try{await j('/api/device/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id,new_name:name})});setMsg('Nombre guardado');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function devAction(url,id){try{await j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id})});setMsg('Accion enviada');await load();}catch(e){setMsg('Error: '+e.message)}}"
-"async function postAction(url,msg){try{await j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setMsg(msg);setTimeout(()=>load().catch(()=>{}),800)}catch(e){setMsg('Error: '+e.message)}}"
+"async function postAction(url,msg,confirmAction){try{const headers={'Content-Type':'application/json'};if(confirmAction)headers['X-Confirm-Action']=confirmAction;await j(url,{method:'POST',headers,body:'{}'});setMsg(msg);setTimeout(()=>load().catch(()=>{}),800)}catch(e){setMsg('Error: '+e.message)}}"
 "populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&!wsLive)load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
 "</script></body></html>";
 
@@ -1299,8 +1339,18 @@ static esp_err_t web_get_config_handler(httpd_req_t *req)
     return web_send_json(req, root);
 }
 
+static esp_err_t deny_write(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "401 Unauthorized");
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    httpd_resp_sendstr(req, "Operator token required");
+    return ESP_FAIL; // Discard the unread request body before accepting more requests.
+}
+
 static esp_err_t web_put_config_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1445,6 +1495,7 @@ static esp_err_t web_put_config_handler(httpd_req_t *req)
 
 static esp_err_t web_post_permit_join_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1537,6 +1588,7 @@ static bool web_get_body_string(cJSON *body, const char *key,
 
 static esp_err_t web_post_device_rename_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1566,6 +1618,7 @@ static esp_err_t web_post_device_rename_handler(httpd_req_t *req)
 
 static esp_err_t web_post_device_reinterview_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1593,6 +1646,7 @@ static esp_err_t web_post_device_reinterview_handler(httpd_req_t *req)
 
 static esp_err_t web_post_device_configure_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1646,6 +1700,7 @@ static void schedule_delayed_cb(esp_timer_cb_t cb, const char *name)
 
 static esp_err_t web_post_reboot_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     web_events_record_action("reboot", 0, "system");
     cJSON *root = cJSON_CreateObject();
@@ -1657,6 +1712,13 @@ static esp_err_t web_post_reboot_handler(httpd_req_t *req)
 
 static esp_err_t web_post_erase_device_cache_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
+    if (!gateway_confirms_action(req, "erase-device-cache")) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_sendstr(req, "Explicit action confirmation required");
+        return ESP_FAIL;
+    }
     web_events_record_action("erase_device_cache", 0, "system");
     nvs_cache_erase();
     cJSON *root = cJSON_CreateObject();
@@ -1667,6 +1729,13 @@ static esp_err_t web_post_erase_device_cache_handler(httpd_req_t *req)
 
 static esp_err_t web_post_zigbee_factory_reset_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
+    if (!gateway_confirms_action(req, "zigbee-factory-reset")) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_sendstr(req, "Explicit action confirmation required");
+        return ESP_FAIL;
+    }
     web_events_record_action("zigbee_factory_reset", 0, "system");
     nvs_cache_erase();
     cJSON *root = cJSON_CreateObject();
@@ -1678,6 +1747,7 @@ static esp_err_t web_post_zigbee_factory_reset_handler(httpd_req_t *req)
 
 static esp_err_t web_post_close_ws_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     ws_client_session_snapshot_t sessions[WS_CLIENT_SESSION_MAX];
     size_t count = ws_client_session_collect(sessions, WS_CLIENT_SESSION_MAX);
     bool closed = false;
@@ -1704,6 +1774,7 @@ static esp_err_t web_post_close_ws_handler(httpd_req_t *req)
 
 static esp_err_t web_post_time_resync_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     web_events_record_action("time_resync", 0, "time");
     time_sync_restart();
@@ -1714,6 +1785,7 @@ static esp_err_t web_post_time_resync_handler(httpd_req_t *req)
 
 static esp_err_t web_post_configure_all_handler(httpd_req_t *req)
 {
+    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     char ids[MAX_DEVICES][20];
     size_t id_count = 0;
@@ -2695,10 +2767,17 @@ static void ws_task(void *arg)
                 ZB_LOG("WS inventory refresh: pending");
             }
         }
+        command_origin_t origin;
+        bool applied;
+        while (command_watch_result(&origin, &applied)) {
+            ws_send_ctx_t target = { .sockfd=origin.fd,.session=origin.session };
+            ws_protocol_send_cmd_result(send_payload_now,&target,origin.msg_id,
+                                        applied?"ok":"error",applied,applied?NULL:"observation_timeout");
+        }
+        drain_tx_queue();
         if (take_inventory_refresh_if_due()) {
             send_inventory_refresh_now();
         }
-        drain_tx_queue();
     }
 }
 
@@ -2707,6 +2786,8 @@ void ws_transport_init(EventGroupHandle_t eth_ready_eg)
     s_eth_eg = eth_ready_eg;
     s_tx_lock = xSemaphoreCreateMutex();
     configASSERT(s_tx_lock);
+    s_send_done = xSemaphoreCreateBinary();
+    configASSERT(s_send_done);
     memset(s_bootstrap_fds, 0, sizeof(s_bootstrap_fds));
     ws_client_session_init();
     zb_events_register(web_events_record_zigbee);
@@ -2734,14 +2815,4 @@ bool ws_transport_notify_event(const zb_event_t *evt)
         return false;
     }
     return ws_protocol_send_zigbee_event(enqueue_payload_structural, NULL, evt);
-}
-
-bool ws_transport_send_cmd_result(uint32_t reply_to, const char *status,
-                                  bool applied, const char *error_code)
-{
-    if (!ws_client_session_is_active()) {
-        return false;
-    }
-    return ws_protocol_send_cmd_result(enqueue_payload_critical, NULL, reply_to,
-                                       status, applied, error_code);
 }

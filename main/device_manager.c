@@ -141,32 +141,34 @@ device_record_t *dm_get_or_create(uint64_t ieee, uint16_t nwk_addr)
         return dev;
     }
 
-    // Find a free slot
-    if (g_count >= MAX_DEVICES) {
-        ZB_LOG("ERROR dm_get_or_create: device table full");
-        return NULL;
-    }
     for (int i = 0; i < MAX_DEVICES; i++) {
-        if (!g_devices[i].in_use) {
-            device_record_t *d = &g_devices[i];
-            uint16_t next_generation = (uint16_t)(d->slot_generation + 1u);
-            if (next_generation == 0) next_generation = 1;
-            memset(d, 0, sizeof(*d));
-            d->ieee_addr = ieee;
-            d->nwk_addr  = nwk_addr;
-            d->state     = DEV_STATE_NEW;
-            d->slot_generation = next_generation;
-            d->in_use    = true;
-            d->dirty     = true;
-            g_count++;
-
-            char ibuf[20];
-            utils_ieee_to_str(ieee, ibuf, sizeof(ibuf));
-            ZB_LOG("DEVICE new slot %d ieee=%s nwk=0x%04X", i, ibuf, nwk_addr);
-            return d;
-        }
+        if (!g_devices[i].in_use)
+            return dm_restore_slot(i, ieee, nwk_addr);
     }
     return NULL;
+}
+
+device_record_t *dm_restore_slot(uint8_t i, uint64_t ieee, uint16_t nwk_addr)
+{
+    if (i >= MAX_DEVICES || g_devices[i].in_use || dm_find_by_ieee(ieee))
+        return NULL;
+    device_record_t *d = &g_devices[i];
+    uint16_t next_generation = (uint16_t)(d->slot_generation + 1u);
+    if (next_generation == 0)
+        next_generation = 1;
+    memset(d, 0, sizeof(*d));
+    d->ieee_addr = ieee;
+    d->nwk_addr = nwk_addr;
+    d->state = DEV_STATE_NEW;
+    d->slot_generation = next_generation;
+    d->in_use = true;
+    d->dirty = true;
+    g_count++;
+
+    char ibuf[20];
+    utils_ieee_to_str(ieee, ibuf, sizeof(ibuf));
+    ZB_LOG("DEVICE new slot %d ieee=%s nwk=0x%04X", i, ibuf, nwk_addr);
+    return d;
 }
 
 void dm_update_nwk(device_record_t *dev, uint16_t new_nwk_addr)

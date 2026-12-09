@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 const CONFIRMED_READING_SOURCES = "('event', 'reachable_snapshot')";
 
 const GAP_REASONS = new Set([
+  'capture_loss',
   'collector_stopped',
   'gateway_disconnected',
   'sensor_unreachable',
@@ -164,10 +165,12 @@ export class HistoryStore {
     const timestamp = this.now();
     this.db.prepare(`INSERT INTO devices(device_id, name, manufacturer, model, capabilities_json, updated_at)
       VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(device_id) DO UPDATE SET name=excluded.name, manufacturer=excluded.manufacturer,
-      model=excluded.model, capabilities_json=excluded.capabilities_json, updated_at=excluded.updated_at`)
+      ON CONFLICT(device_id) DO UPDATE SET name=COALESCE(?,devices.name), manufacturer=COALESCE(excluded.manufacturer,devices.manufacturer),
+      model=COALESCE(excluded.model,devices.model), capabilities_json=COALESCE(?,devices.capabilities_json),
+      updated_at=excluded.updated_at`)
       .run(device.device_id, device.name || device.device_id, device.manufacturer || null, device.model || null,
-        JSON.stringify(Array.isArray(device.capabilities) ? device.capabilities : []), timestamp);
+        JSON.stringify(Array.isArray(device.capabilities) ? device.capabilities : []), timestamp,
+        device.name || null, Array.isArray(device.capabilities) ? JSON.stringify(device.capabilities) : null);
     this.updateDeviceCaptureState(device.device_id, { isSleepy: device.is_sleepy, reachable: device.online });
   }
 
@@ -186,6 +189,12 @@ export class HistoryStore {
     if (typeof reachable === 'boolean') this.setDeviceReachability(deviceId, reachable, updatedAt);
   }
 
+  setFamilyReachability(deviceId, reachable, timestamp = this.now()) {
+    const prefix = deviceId + '/ep/';
+    for (const row of this.db.prepare('SELECT device_id FROM devices WHERE device_id = ? OR substr(device_id,1,length(?)) = ?').all(deviceId,prefix,prefix))
+      this.updateDeviceCaptureState(row.device_id, {reachable, timestamp});
+  }
+
   setDeviceReachability(deviceId, reachable, timestamp = this.now()) {
     const enabled = this.db.prepare('SELECT id FROM series WHERE device_id = ? AND enabled = 1').all(deviceId);
     for (const series of enabled) {
@@ -195,7 +204,7 @@ export class HistoryStore {
   }
 
   cacheAttribute(deviceId, metric, attribute, timestamp = this.now()) {
-    if (!deviceId || !metric || !attribute || !Object.hasOwn(attribute, 'value')) return null;
+    if (!deviceId || !metric || !attribute || attribute.quality === 'invalid' || !Object.hasOwn(attribute, 'value')) return null;
     const value = attribute.value;
     const unit = typeof attribute.unit === 'string' ? attribute.unit : null;
     const encoded = JSON.stringify(value);

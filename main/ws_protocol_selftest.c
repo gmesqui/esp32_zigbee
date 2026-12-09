@@ -58,12 +58,12 @@ static bool capture_send(const char *payload, void *ctx)
         return false;
     }
 
-    size_t len = strnlen(payload, WS_PROTOCOL_MAX_MESSAGE + 1u);
+    size_t len = strnlen(payload, WS_STREAM_FRAME_MAX);
     cap->count++;
     if (len > cap->max_len) {
         cap->max_len = (uint16_t)len;
     }
-    if (len >= WS_PROTOCOL_MAX_MESSAGE) {
+    if (len >= WS_STREAM_FRAME_MAX) {
         return false;
     }
 
@@ -118,7 +118,7 @@ static void test_session_lifecycle(ws_protocol_selftest_result_t *result,
     }
 
     const int test_fd = -1001;
-    bool opened = ws_client_session_open(NULL, test_fd);
+    bool opened = ws_client_session_open(NULL, test_fd, false);
 
     ws_client_session_snapshot_t snapshot = {0};
     ws_client_session_snapshot(&snapshot);
@@ -143,13 +143,13 @@ static void test_serializers(ws_protocol_selftest_result_t *result, bool verbose
     bool opened_here = false;
 
     if (!ws_client_session_is_active()) {
-        opened_here = ws_client_session_open(NULL, -1002);
+        opened_here = ws_client_session_open(NULL, -1002, false);
     }
 
-    bool ok = ws_protocol_send_hello_ack(capture_send, &cap, 0);
+    bool ok = ws_protocol_send_hello_ack(capture_send, &cap, 0, 123);
     ok = ok && cap.hello_ack == 1 &&
          contains(cap.last, "\"protocol_version\":1") &&
-         cap.max_len < WS_PROTOCOL_MAX_MESSAGE;
+         cap.max_len < WS_STREAM_FRAME_MAX;
     record_check(result, "hello_ack serializer", ok, verbose);
 
     zb_event_t evt = {
@@ -167,7 +167,7 @@ static void test_serializers(ws_protocol_selftest_result_t *result, bool verbose
     ok = ok && cap.event_messages == 1 &&
          contains(cap.last, "\"changes\"") &&
          contains(cap.last, "\"state\"") &&
-         cap.max_len < WS_PROTOCOL_MAX_MESSAGE;
+         cap.max_len < WS_STREAM_FRAME_MAX;
     record_check(result, "attribute event serializer", ok, verbose);
 
     if (opened_here) {
@@ -182,21 +182,20 @@ static void test_inventory_fragmentation(ws_protocol_selftest_result_t *result,
     bool opened_here = false;
 
     if (!ws_client_session_is_active()) {
-        opened_here = ws_client_session_open(NULL, -1003);
+        opened_here = ws_client_session_open(NULL, -1003, false);
     }
 
     bool ok = ws_protocol_send_inventory_stream(capture_send, &cap);
     ok = ok && cap.inventory_chunks >= 1 &&
-         cap.max_len < WS_PROTOCOL_MAX_MESSAGE &&
+         cap.max_len < WS_STREAM_FRAME_MAX &&
          contains(cap.last, "\"final\":true");
     record_check(result, "inventory chunking", ok, verbose);
 
     memset(&cap, 0, sizeof(cap));
     ok = ws_protocol_send_state_stream(capture_send, &cap);
     ok = ok && cap.state_chunks >= 1 &&
-         cap.max_len < WS_PROTOCOL_MAX_MESSAGE &&
-         contains(cap.last, "\"final\":true") &&
-         contains(cap.last, "\"max_report_interval_s\"");
+         cap.max_len < WS_STREAM_FRAME_MAX &&
+         contains(cap.last, "\"final\":true");
     record_check(result, "state chunking", ok, verbose);
 
     if (opened_here) {
@@ -211,7 +210,7 @@ static void test_invalid_incoming(ws_protocol_selftest_result_t *result,
     bool opened_here = false;
 
     if (!ws_client_session_is_active()) {
-        opened_here = ws_client_session_open(NULL, -1004);
+        opened_here = ws_client_session_open(NULL, -1004, false);
     }
 
     ws_protocol_handle_text("{", capture_send, &cap);

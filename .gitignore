@@ -6,6 +6,23 @@ build_stdout.txt
 build_stderr.txt
 logs/
 
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local backups and credentials
+/backups/
+.private/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+!/main/ota_public.pem
+
 # Managed components (downloaded automatically)
 managed_components/
 

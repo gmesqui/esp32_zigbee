@@ -47,6 +47,7 @@ export class Esp32ZigbeePlatform implements DynamicPlatformPlugin {
     const url = buildWebSocketUrl(config);
     this.client = new GatewayClient(this.log, {
       url,
+      writeToken: config.writeToken,
       pingIntervalMs: Math.max(5, config.pingIntervalSeconds ?? 25) * 1000,
       reconnectDelayMs: Math.max(2, config.reconnectDelaySeconds ?? 5) * 1000,
       commandTimeoutMs: Math.max(3, config.commandTimeoutSeconds ?? 10) * 1000,
@@ -131,6 +132,16 @@ export class Esp32ZigbeePlatform implements DynamicPlatformPlugin {
       const device = normalizeInventoryDevice(rawDevice);
       const key = deviceKey(device.device_id);
 
+      if (device.interview_pending) {
+        for (const [id, accessory] of this.accessories) {
+          if (id === key || id.startsWith(key + '/ep/')) {
+            seen.add(id);
+            accessory.applyReachability({ reachable: false });
+          }
+        }
+        continue;
+      }
+
       if (!supportsHomeKitPrimaryService(device)) {
         this.log.debug(`Se omite ${device.name} (${device.device_id}) porque no tiene servicios HomeKit primarios soportados`);
         continue;
@@ -204,6 +215,14 @@ export class Esp32ZigbeePlatform implements DynamicPlatformPlugin {
 
     const key = deviceKey(payload.device_id);
     const accessory = this.accessories.get(key);
+    if (messageType === 'device_left' || payload.changes?.reachable) {
+      const reachable = messageType !== 'device_left' && payload.changes?.reachable?.value === true;
+      for (const [id, child] of this.accessories) {
+        if (id.startsWith(key + '/ep/') || (id === key && messageType === 'device_left')) {
+          child.applyReachability({ reachable });
+        }
+      }
+    }
 
     if (messageType === 'event' && payload.changes && accessory) {
       const { reachable, ...stateChanges } = payload.changes;

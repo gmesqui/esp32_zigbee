@@ -10,6 +10,7 @@ export interface ZigbeePlatformConfig extends PlatformConfig {
   port?: number;
   path?: string;
   tls?: boolean;
+  writeToken?: string;
   pingIntervalSeconds?: number;
   reconnectDelaySeconds?: number;
   commandTimeoutSeconds?: number;
@@ -29,6 +30,7 @@ export interface InventoryDevice {
   model?: string;
   power_source?: string;
   is_sleepy?: boolean;
+  interview_pending?: boolean;
   capabilities: string[];
 }
 
@@ -57,6 +59,7 @@ export interface ZigbeeEventMessage {
 export interface CmdResultMessage {
   status: string;
   applied: boolean;
+  confirmed?: boolean;
   error?: string;
 }
 

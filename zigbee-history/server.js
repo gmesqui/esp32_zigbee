@@ -42,7 +42,7 @@ function normalizeTimestamp(value) {
 function acceptState(devices) {
   for (const device of devices) {
     if (!device?.device_id) continue;
-    store.upsertDevice({ device_id: device.device_id, name: device.name || device.device_id });
+    store.upsertDevice({ device_id: device.device_id, name: device.name });
     store.updateDeviceCaptureState(device.device_id, {
       reachable: device.meta?.reachable,
     });
@@ -62,6 +62,8 @@ class GatewayConnection {
     this.socket = null;
     this.retryTimer = null;
     this.retryMs = 1000;
+    this.watchdog = null;
+    this.synced = false;
     this.status = { connected: false, url: getGatewayUrl(), error: null, lastMessageAt: null };
     this.streams = new Map();
   }
@@ -79,13 +81,16 @@ class GatewayConnection {
   }
 
   stop({ trackDisconnect = true } = {}) {
+    clearInterval(this.watchdog);
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
     if (this.socket) {
       this.socket.removeAllListeners();
+      this.socket.on('error', () => {}); // Closing during a pending handshake reports cancellation.
       this.socket.close();
       this.socket = null;
     }
+    this.streams.clear();
     this.status.connected = false;
     if (trackDisconnect) store.setGatewayConnected(false);
   }
@@ -99,12 +104,20 @@ class GatewayConnection {
     socket.on('open', () => {
       this.status = { ...this.status, connected: true, error: null };
       this.retryMs = 1000;
-      store.setGatewayConnected(true);
+      this.synced = false;
+      this.status.lastMessageAt = now();
+      clearInterval(this.watchdog);
+      this.watchdog = setInterval(() => {
+        if (now()-this.status.lastMessageAt > 60000) { socket.terminate(); return; }
+        socket.send(JSON.stringify({type: (!this.synced || this.streams.size) ? 'resync' : 'ping', msg_id: 2, data: {}}));
+      }, 25000);
       socket.send(JSON.stringify({ type: 'hello', msg_id: 1, require_ack: false, data: { protocol_version: 1, client: 'esp32-zigbee-history' } }));
     });
     socket.on('message', data => this.handleMessage(data.toString()));
     socket.on('error', error => { this.status.error = error.message; });
     socket.on('close', () => {
+      clearInterval(this.watchdog);
+      this.streams.clear();
       this.status.connected = false;
       if (this.socket === socket) this.socket = null;
       store.setGatewayConnected(false);
@@ -126,8 +139,12 @@ class GatewayConnection {
   }
 
   acceptChunk(kind, data, complete) {
-    if (!data?.stream_id || !Number.isInteger(data.index)) return;
+    if (!data?.stream_id || !Number.isInteger(data.index) || data.index < 0 ||
+        data.index > 512 || typeof data.final !== 'boolean' || !Array.isArray(data.devices)) return;
     const key = `${kind}:${data.stream_id}`;
+    for (const pending of this.streams.keys()) {
+      if (pending.startsWith(kind + ':') && pending !== key) this.streams.delete(pending);
+    }
     const stream = this.streams.get(key) || { chunks: new Map(), finalIndex: null };
     stream.chunks.set(data.index, Array.isArray(data.devices) ? data.devices : []);
     if (data.final) stream.finalIndex = data.index;
@@ -147,15 +164,27 @@ class GatewayConnection {
     try { message = JSON.parse(raw); } catch { return; }
     this.status.lastMessageAt = now();
     if (message.type === 'inventory_chunk') this.acceptChunk('inventory', message.data, devices => devices.forEach(device => store.upsertDevice(device)));
-    if (message.type === 'state_chunk') this.acceptChunk('state', message.data, acceptState);
-    if (message.type !== 'event' || !message.data?.device_id) return;
+    if (message.type === 'state_chunk') this.acceptChunk('state', message.data, devices => {
+      acceptState(devices);
+      this.synced = true;
+      store.setGatewayConnected(true);
+      store.closeGapForEnabled("capture_loss");
+    });
+    if (message.type === 'event' && message.data?.event === 'capture_gap') {
+      const elapsed = Number(message.data.elapsed_ms);
+      if (Number.isFinite(elapsed) && elapsed >= 0) store.openGapForEnabled('capture_loss', now()-elapsed);
+      this.synced = false;
+    }
+    if (!message.data?.device_id) return;
+    if (message.type === 'device_left') store.setFamilyReachability(message.data.device_id, false, now());
+    if (message.type !== 'event') return;
 
     const data = message.data;
-    store.upsertDevice({ device_id: data.device_id, name: data.name || data.device_id });
+    store.upsertDevice({ device_id: data.device_id, name: data.name });
     for (const [metric, attribute] of Object.entries(data.changes || {})) {
       const capturedAt = normalizeTimestamp(attribute?.ts);
       if (metric === 'reachable') {
-        store.updateDeviceCaptureState(data.device_id, { reachable: Boolean(attribute?.value), timestamp: capturedAt });
+        if (typeof attribute?.value === "boolean") store.setFamilyReachability(data.device_id, attribute.value, capturedAt);
       } else {
         store.recordLiveAttribute(data.device_id, metric, attribute, capturedAt);
       }

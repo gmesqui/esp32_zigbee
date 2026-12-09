@@ -139,3 +139,18 @@ test('history days uses the browser timezone for the calendar date', () => {
   const result = store.getHistoryDays(series.id, Date.UTC(2023, 6, 10), Date.UTC(2023, 6, 12), 'Europe/Madrid');
   assert.deepEqual(result.days, ['2023-07-11']);
 });
+
+test('partial events preserve inventory metadata and reachability spans secondary endpoints', () => {
+  const {db, store} = fixture();
+  const id = '0x0011223344556677';
+  store.upsertDevice({device_id:id, name:'Salón', manufacturer:'Acme', model:'2CH', capabilities:['switch']});
+  store.upsertDevice({device_id:id+'/ep/3', name:'Salón EP 3', online:true});
+  store.upsertDevice({device_id:id, name:undefined});
+  const base = db.prepare('SELECT * FROM devices WHERE device_id=?').get(id);
+  assert.deepEqual([base.name,base.manufacturer,base.model,JSON.parse(base.capabilities_json)],
+                   ['Salón','Acme','2CH',['switch']]);
+  store.setFamilyReachability(id,false);
+  assert.equal(db.prepare('SELECT count(*) n FROM device_capture_state WHERE reachable=0').get().n,2);
+  assert.equal(store.cacheAttribute(id, 'illuminance', {value:null,quality:'invalid'}),null);
+  db.close();
+});

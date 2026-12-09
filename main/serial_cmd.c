@@ -1,4 +1,5 @@
 #include "serial_cmd.h"
+#include "gateway_access.h"
 #include "app_config.h"
 #include "device_manager.h"
 #include "device_interview.h"
@@ -56,7 +57,7 @@ static esp_err_t console_channel_init(void)
 #endif
 }
 
-static int console_read_bytes(uint8_t *buf, TickType_t timeout_ticks)
+static int console_read_bytes(uint8_t *buf, TickType_t timeout_ticks, bool allow_tcp)
 {
     if (!buf) {
         return 0;
@@ -77,8 +78,8 @@ static int console_read_bytes(uint8_t *buf, TickType_t timeout_ticks)
             return n;
         }
 
-        n = tcp_console_read_bytes(buf, 1, 0);
-        if (n > 0) {
+        n = allow_tcp ? tcp_console_read_bytes(buf, 1, 0) : 0;
+        if (n > 0 && *buf && strchr("12345?", (int)*buf)) {
             return n;
         }
 
@@ -107,7 +108,7 @@ static void read_line(char *buf, size_t len)
     memset(buf, 0, len);
     while (pos < len - 1) {
         uint8_t c;
-        if (console_read_bytes(&c, pdMS_TO_TICKS(10000)) <= 0) break;
+        if (console_read_bytes(&c, pdMS_TO_TICKS(10000), false) <= 0) break;
         if (c == '\r' || c == '\n') { putchar('\n'); break; }
         if (c == '\b' || c == 0x7F) {
             if (pos > 0) { pos--; printf("\b \b"); }
@@ -420,6 +421,7 @@ static void cmd_help(void)
         "  j - Toggle permit join\n"
         "  r - Re-interview device\n"
         "  e - Erase NVS device cache\n"
+        "  k - Show operator token (physical console only)\n"
         "  ? - This help\n",
         prefix);
 }
@@ -437,10 +439,22 @@ static void serial_cmd_task(void *arg)
              console_channel_name());
 
     for (;;) {
-        int n = console_read_bytes(&c, pdMS_TO_TICKS(200));
+        int n = console_read_bytes(&c, pdMS_TO_TICKS(200), true);
         if (n <= 0) continue;
 
         switch ((char)c) {
+            case 'k': {
+                const char *token = gateway_physical_token();
+                // Bypass the console log multiplexer: the credential is local only.
+                char line[96];
+                int len = snprintf(line, sizeof(line), "\r\nOperator token: %s\r\n", token);
+#if defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
+                uart_write_bytes(CONFIG_ESP_CONSOLE_UART_NUM, line, len);
+#else
+                usb_serial_jtag_write_bytes(line, len, pdMS_TO_TICKS(500));
+#endif
+                break;
+            }
             case '1': cmd_device_list(); break;
             case '2': cmd_network_stats(); break;
             case '3': cmd_task_list(); break;

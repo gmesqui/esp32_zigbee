@@ -1,3 +1,4 @@
+#include "command_watch.h"
 #include "zcl_handler.h"
 #include "zb_events.h"
 #include "device_manager.h"
@@ -671,9 +672,13 @@ esp_err_t zcl_on_report_attr(const esp_zb_zcl_report_attr_message_t *msg)
            dm_display_name(dev), src_ep,
            utils_cluster_name(cluster), msg->attribute.id);
 
-    process_attribute(dev, src_ep, cluster,
-                      msg->attribute.id, msg->attribute.data.type,
-                      msg->attribute.data.value, true);
+    bool confirmed = command_watch_observe(dev->ieee_addr, src_ep, cluster, msg->attribute.id,
+                                           msg->attribute.data.type, msg->attribute.data.value);
+    bool changed = process_attribute(dev, src_ep, cluster, msg->attribute.id,
+                                     msg->attribute.data.type, msg->attribute.data.value, true);
+    if (confirmed && !changed)
+        emit_attr_changed_event(dev, src_ep, cluster, msg->attribute.id, msg->attribute.data.type,
+                                msg->attribute.data.value, 1);
 
     if (!dm_has_complete_descriptors(dev) ||
         dev->state == DEV_STATE_NEW ||
@@ -710,9 +715,12 @@ esp_err_t zcl_on_read_attr_resp(const esp_zb_zcl_cmd_read_attr_resp_message_t *m
     while (var) {
         if (var->status == ESP_ZB_ZCL_STATUS_SUCCESS) {
             int sz = zcl_type_size(var->attribute.data.type);
-            if (process_attribute(dev, msg->info.src_endpoint, msg->info.cluster,
-                                  var->attribute.id, var->attribute.data.type,
-                                  var->attribute.data.value, false)) {
+            bool confirmed = command_watch_observe(
+                dev->ieee_addr, msg->info.src_endpoint, msg->info.cluster, var->attribute.id,
+                var->attribute.data.type, var->attribute.data.value);
+            if (process_attribute(dev, msg->info.src_endpoint, msg->info.cluster, var->attribute.id,
+                                  var->attribute.data.type, var->attribute.data.value, false) ||
+                confirmed) {
                 emit_attr_changed_event(dev, msg->info.src_endpoint,
                                         msg->info.cluster, var->attribute.id,
                                         var->attribute.data.type,

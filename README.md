@@ -19,6 +19,8 @@ Todo dispositivo con microcontrolador del proyecto debe admitir actualizaciones 
 
 ## Transporte WebSocket
 
+El [contrato del coordinador](docs/contrato-coordinador.md) describe la autorización del panel y de WebSocket, la identidad de cada canal, la confirmación física de órdenes y la recuperación tras perder eventos.
+
 El transporte operativo para clientes externos es WebSocket sobre ESP-IDF:
 
 - Nombre mDNS del coordinador: `esp32-zigbee.local`

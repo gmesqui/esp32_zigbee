@@ -64,6 +64,17 @@ async function closeGateway(server) {
   await new Promise(resolve => server.close(resolve));
 }
 
+test('el token de control se envía al abrir el WS y las lecturas funcionan sin token', async t => {
+  const {server,url} = await createGateway();
+  const client = new GatewayClient(logger(), {url,writeToken:'a'.repeat(64),pingIntervalMs:60000,
+    reconnectDelayMs:25,commandTimeoutMs:100});
+  t.after(async () => {client.stop(); await closeGateway(server);});
+  const opening = once(server,'connection');
+  client.start();
+  const [, request] = await opening;
+  assert.equal(request.headers.authorization,'Bearer ' + 'a'.repeat(64));
+});
+
 test('reconstruye un inventario fragmentado una sola vez', { timeout: 2_000 }, async t => {
   const { server, url } = await createGateway();
   const client = clientFor(url);
@@ -108,9 +119,13 @@ test('resuelve, rechaza, expira y cancela comandos on/off', { timeout: 2_000 }, 
 
   const accepted = client.setOnOff('device-1', true);
   const request = await commands.nextCommand();
-  socket.send(JSON.stringify({ type: 'cmd_result', msg_id: 3, reply_to: request.msg_id, data: { status: 'ok', applied: true } }));
+  socket.send(JSON.stringify({ type: 'cmd_result', msg_id: 3, reply_to: request.msg_id, data: { status: 'ok', applied: true, confirmed: true } }));
   await assert.doesNotReject(accepted);
 
+  const legacy = client.setOnOff('device-1', true);
+  const old = await commands.nextCommand();
+  socket.send(JSON.stringify({ type: 'cmd_result', reply_to: old.msg_id, data: { status: 'ok', applied: true } }));
+  await assert.rejects(legacy);
   const rejected = client.setOnOff('device-1', false);
   const rejectedRequest = await commands.nextCommand();
   socket.send(JSON.stringify({ type: 'cmd_result', msg_id: 4, reply_to: rejectedRequest.msg_id, data: { status: 'error', applied: false, error: 'denied' } }));
@@ -168,6 +183,10 @@ test('conserva los accesorios y aplica reachability y sensores del mismo evento'
   assert.equal(accessory.context.lastKnown.meta.reachable, true);
   assert.equal(accessory.context.lastKnown.state.temperature.value, 21.5);
   assert.ok(updated.length >= 2);
+  platform.client.emit('inventory',[{device_id:device.device_id, interview_pending:true, capabilities:[]}],2);
+  assert.equal(accessory.context.lastKnown.meta.reachable,false);
+  assert.ok(accessory.getServiceById(hap.Service.TemperatureSensor,'temperature'));
+
   listeners.get('shutdown')();
 });
 

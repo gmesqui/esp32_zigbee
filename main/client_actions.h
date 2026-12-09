@@ -1,4 +1,5 @@
 #pragma once
+#include "command_watch.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -18,6 +19,8 @@ typedef enum {
     CLIENT_ACTION_BUSY,
 } client_action_result_t;
 
+client_action_result_t client_actions_set_observed(const char *device_id, bool value,
+                                                   command_origin_t origin);
 client_action_result_t client_actions_set_state(const char *device_id,
                                                 const char *state,
                                                 uint32_t delay_ms);

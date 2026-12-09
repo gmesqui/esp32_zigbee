@@ -1,3 +1,4 @@
+#include "device_endpoint.h"
 #include "client_actions.h"
 
 #include "button_handler.h"
@@ -32,6 +33,7 @@ typedef struct {
     uint8_t endpoint;
     uint16_t cluster_id;
     uint16_t attr_id;
+    uint32_t ticket;
     uint8_t on_off_cmd_id;
     uint8_t level;
 } client_zb_op_t;
@@ -207,7 +209,8 @@ static void client_zb_op_alarm(uint8_t slot_idx)
                    op->on_off_cmd_id);
             ZB_LOG("CLIENT SET state -> %s ep=%u cmd=0x%02X",
                    dm_display_name(dev), op->endpoint, op->on_off_cmd_id);
-            esp_zb_zcl_on_off_cmd_req(&cmd);
+            if (!op->ticket || command_watch_dispatched(op->ticket))
+                esp_zb_zcl_on_off_cmd_req(&cmd);
             break;
         }
 
@@ -263,19 +266,22 @@ static void client_zb_op_alarm(uint8_t slot_idx)
     clear_zb_op(slot_idx);
 }
 
-client_action_result_t client_actions_set_state(const char *device_id,
-                                                const char *state,
-                                                uint32_t delay_ms)
+static client_action_result_t set_state(const char *device_id, const char *state, uint32_t delay_ms,
+                                        const command_origin_t *origin)
 {
     uint8_t endpoint = 0;
     client_zb_op_t op = {0};
     client_zb_op_t readback = {0};
-    device_record_t *dev = find_device_by_id(device_id);
+    uint8_t logical = 0;
+    char base[19];
+    device_record_t *dev =
+        find_device_by_id(device_split_id(device_id, base, &logical) ? base : device_id);
 
     if (!dev || !state || state[0] == '\0') {
         return !dev ? CLIENT_ACTION_DEVICE_NOT_FOUND : CLIENT_ACTION_INVALID_ARG;
     }
-    if (!dm_has_in_cluster(dev, 0x0006, &endpoint)) {
+    endpoint = device_cluster_endpoint(dev, 0x0006, logical);
+    if (!endpoint) {
         return CLIENT_ACTION_UNSUPPORTED;
     }
 
@@ -294,7 +300,14 @@ client_action_result_t client_actions_set_state(const char *device_id,
         return CLIENT_ACTION_INVALID_ARG;
     }
 
+    if (origin) {
+        op.ticket = command_watch_start(dev->ieee_addr, endpoint, !strcmp(state, "ON"), *origin);
+        if (!op.ticket)
+            return CLIENT_ACTION_BUSY;
+    }
     if (!schedule_zb_op(&op, delay_ms)) {
+        if (op.ticket)
+            command_watch_cancel(op.ticket);
         return CLIENT_ACTION_BUSY;
     }
 
@@ -310,6 +323,18 @@ client_action_result_t client_actions_set_state(const char *device_id,
     }
 
     return CLIENT_ACTION_OK;
+}
+
+client_action_result_t client_actions_set_observed(const char *device_id, bool value,
+                                                   command_origin_t origin)
+{
+    return set_state(device_id, value ? "ON" : "OFF", 0, &origin);
+}
+
+client_action_result_t client_actions_set_state(const char *device_id, const char *state,
+                                                uint32_t delay_ms)
+{
+    return set_state(device_id, state, delay_ms, NULL);
 }
 
 client_action_result_t client_actions_set_brightness(const char *device_id,
@@ -346,12 +371,16 @@ client_action_result_t client_actions_read_attribute(const char *device_id,
 {
     uint8_t endpoint = 0;
     client_zb_op_t op = {0};
-    device_record_t *dev = find_device_by_id(device_id);
+    uint8_t logical = 0;
+    char base[19];
+    device_record_t *dev =
+        find_device_by_id(device_split_id(device_id, base, &logical) ? base : device_id);
 
     if (!dev) {
         return CLIENT_ACTION_DEVICE_NOT_FOUND;
     }
-    if (!dm_has_in_cluster(dev, cluster_id, &endpoint)) {
+    endpoint = device_cluster_endpoint(dev, cluster_id, logical);
+    if (!endpoint) {
         return CLIENT_ACTION_UNSUPPORTED;
     }
 

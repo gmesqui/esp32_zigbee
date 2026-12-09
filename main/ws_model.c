@@ -1,8 +1,10 @@
+#include "device_endpoint.h"
 #include "ws_model.h"
 
 #include "report_config.h"
 #include "utils.h"
 #include "zcl_handler.h"
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +66,15 @@ void ws_model_append_device_id(char **p, char *end, uint64_t ieee)
     ws_json_append_string(p, end, ibuf);
 }
 
+void ws_model_append_logical_id(char **p, char *end, uint64_t ieee, uint8_t endpoint)
+{
+    char id[32], base[20];
+    utils_ieee_to_str(ieee, base, sizeof(base));
+    if (endpoint)
+        snprintf(id, sizeof(id), "%s/ep/%u", base, endpoint);
+    ws_json_append_string(p, end, endpoint ? id : base);
+}
+
 static void append_capability(char **p, char *end, bool *first,
                               const char *capability)
 {
@@ -85,39 +96,39 @@ static bool device_may_have_battery(const device_record_t *dev)
     return utils_power_source_may_have_battery(dev->power_source);
 }
 
-static void append_capabilities(char **p, char *end, const device_record_t *dev)
+static void append_capabilities(char **p, char *end, const device_record_t *dev, uint8_t logical)
 {
     bool first = true;
 
     ws_json_append(p, end, "\"capabilities\":[");
-    if (dm_has_in_cluster(dev, 0x0006, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0006, logical)) {
         append_capability(p, end, &first, "switch");
     }
-    if (dm_has_in_cluster(dev, 0x0008, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0008, logical)) {
         append_capability(p, end, &first, "brightness");
     }
-    if (dm_has_in_cluster(dev, 0x0402, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0402, logical)) {
         append_capability(p, end, &first, "temperature_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0405, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0405, logical)) {
         append_capability(p, end, &first, "humidity_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0403, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0403, logical)) {
         append_capability(p, end, &first, "pressure_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0400, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0400, logical)) {
         append_capability(p, end, &first, "illuminance_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0406, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0406, logical)) {
         append_capability(p, end, &first, "occupancy_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0001, NULL) && device_may_have_battery(dev)) {
+    if (device_cluster_endpoint(dev, 0x0001, logical) && device_may_have_battery(dev)) {
         append_capability(p, end, &first, "battery_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0B04, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0B04, logical)) {
         append_capability(p, end, &first, "power_sensor");
     }
-    if (dm_has_in_cluster(dev, 0x0500, NULL)) {
+    if (device_cluster_endpoint(dev, 0x0500, logical)) {
         append_capability(p, end, &first, "ias_zone_sensor");
     }
     ws_json_append(p, end, "]");
@@ -212,16 +223,18 @@ static void append_endpoints(char **p, char *end, const device_record_t *dev)
     ws_json_append(p, end, "]");
 }
 
-void ws_model_append_inventory_device(char **p, char *end,
-                                      const device_record_t *dev)
+static void append_inventory_identity(char **p, char *end, const device_record_t *dev,
+                                      uint8_t logical)
 {
-    uint32_t last_seen = dev->last_seen_ms / 1000u;
-
     ws_json_append(p, end, "{");
     ws_json_append(p, end, "\"device_id\":");
-    ws_model_append_device_id(p, end, dev->ieee_addr);
+    ws_model_append_logical_id(p, end, dev->ieee_addr, logical);
+    if (dev->state != DEV_STATE_INTERVIEWED && dev->state != DEV_STATE_CONFIGURED)
+        ws_json_append(p, end, ",\"interview_pending\":true");
     ws_json_append(p, end, ",\"name\":");
-    ws_json_append_string(p, end, dm_display_name(dev));
+    char name[72];
+    snprintf(name, sizeof(name), "%s · EP %u", dm_display_name(dev), logical);
+    ws_json_append_string(p, end, logical ? name : dm_display_name(dev));
     ws_json_append(p, end, ",\"nwk\":%u,\"online\":%s,\"is_sleepy\":%s,"
                    "\"state\":",
                    dev->nwk_addr, dev->online ? "true" : "false",
@@ -233,6 +246,26 @@ void ws_model_append_inventory_device(char **p, char *end,
     ws_json_append_string(p, end, dev->model);
     ws_json_append(p, end, ",\"power_source\":");
     ws_json_append_string(p, end, utils_power_source_name(dev->power_source));
+}
+
+void ws_model_append_compact_inventory(char **p, char *end, const device_record_t *dev,
+                                       uint8_t logical)
+{
+    append_inventory_identity(p, end, dev, logical);
+    ws_json_append(p, end, ",");
+    append_capabilities(p, end, dev, logical);
+    ws_json_append(p, end, "}");
+}
+
+void ws_model_append_inventory_device(char **p, char *end, const device_record_t *dev,
+                                      uint8_t logical)
+{
+    if (logical) {
+        ws_model_append_compact_inventory(p, end, dev, logical);
+        return;
+    }
+    uint32_t last_seen = dev->last_seen_ms / 1000u;
+    append_inventory_identity(p, end, dev, logical);
     ws_json_append(p, end,
                    ",\"last_seen_s\":%lu,\"reporting\":{"
                    "\"configured\":%s,\"in_progress\":%s,"
@@ -261,18 +294,21 @@ void ws_model_append_inventory_device(char **p, char *end,
     ws_json_append(p, end, ",");
     append_endpoints(p, end, dev);
     ws_json_append(p, end, ",");
-    append_capabilities(p, end, dev);
+    append_capabilities(p, end, dev, logical);
     ws_json_append(p, end, "}");
 }
 
-void ws_model_append_state_device(char **p, char *end,
-                                  const device_record_t *dev)
+void ws_model_append_state_device(char **p, char *end, const device_record_t *dev, uint8_t logical)
 {
     uint32_t last_seen = dev->last_seen_ms / 1000u;
     attr_cache_entry_t *attrs = calloc(MAX_ATTR_CACHE, sizeof(*attrs));
     size_t attr_count = 0;
 
-    if (attrs) {
+    if (!attrs) {
+        *p = end;
+        return;
+    }
+    {
         size_t total = zcl_get_cached_attrs(dev->ieee_addr, attrs,
                                             MAX_ATTR_CACHE);
         attr_count = total > MAX_ATTR_CACHE ? MAX_ATTR_CACHE : total;
@@ -280,7 +316,7 @@ void ws_model_append_state_device(char **p, char *end,
 
     ws_json_append(p, end, "{");
     ws_json_append(p, end, "\"device_id\":");
-    ws_model_append_device_id(p, end, dev->ieee_addr);
+    ws_model_append_logical_id(p, end, dev->ieee_addr, logical);
     ws_json_append(p, end,
                    ",\"meta\":{\"reachable\":%s,\"last_seen\":%lu,"
                    "\"max_report_interval_s\":%u",
@@ -297,7 +333,8 @@ void ws_model_append_state_device(char **p, char *end,
         ws_attr_meta_t meta;
         attr_cache_entry_t *attr = &attrs[i];
 
-        if (!ws_model_attr_meta(attr->cluster_id, attr->attr_id, &meta)) {
+        if (device_cluster_endpoint(dev, attr->cluster_id, logical) != attr->endpoint_id ||
+            !ws_model_attr_meta(attr->cluster_id, attr->attr_id, &meta)) {
             continue;
         }
         if (!first) {
@@ -431,10 +468,11 @@ static void append_attr_scalar(char **p, char *end, uint16_t cluster_id,
             ws_json_append(p, end, "%.2f", (double)(raw & 0xFFFFu) / 100.0);
             break;
         case 0x0403:
-            ws_json_append(p, end, "%.1f", (double)sval / 10.0);
+            ws_json_append(p, end, "%ld", (long)sval);
             break;
         case 0x0400:
-            ws_json_append(p, end, "%lu", (unsigned long)(raw & 0xFFFFu));
+            ws_json_append(p, end, "%.4f",
+                           raw == 0 ? 0.0 : pow(10.0, ((double)raw - 1.0) / 10000.0));
             break;
         case 0x0406:
             ws_json_append(p, end, "%s", (raw & 0x01u) ? "true" : "false");
@@ -472,6 +510,13 @@ bool ws_model_append_attr_value_object(char **p, char *end,
         return false;
     }
 
+    uint16_t wire = (uint16_t)read_u32_le(value, 2);
+    if (((cluster_id == 0x0400 || cluster_id == 0x0405) && wire == UINT16_MAX) ||
+        ((cluster_id == 0x0402 || cluster_id == 0x0403) && wire == 0x8000u)) {
+        ws_json_append(p, end, "{\"value\":null,\"quality\":\"invalid\",\"ts\":%lu}",
+                       (unsigned long)ts);
+        return true;
+    }
     ws_json_append(p, end, "{\"value\":");
     append_attr_scalar(p, end, cluster_id, attr_id, attr_type, value);
     if (meta.unit) {

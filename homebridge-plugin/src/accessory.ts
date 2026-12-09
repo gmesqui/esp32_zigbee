@@ -333,13 +333,7 @@ export class ZigbeeDeviceAccessory {
       throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
 
-    this.applyEventChanges({
-      state: {
-        value: next ? 'ON' : 'OFF',
-        quality: 'valid',
-        ts: Math.floor(Date.now() / 1000),
-      },
-    });
+
   }
 
   private applyMeta(meta: DeviceMetaState): void {

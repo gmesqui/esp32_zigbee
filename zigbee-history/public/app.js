@@ -8,6 +8,7 @@ const formatDate = time => time ? new Intl.DateTimeFormat('es-ES', { dateStyle:'
 const GAP_LABELS = {
   collector_stopped: 'Aplicación de histórico detenida',
   gateway_disconnected: 'Puente Zigbee sin conexión',
+  capture_loss: 'El coordinador perdió eventos',
   sensor_unreachable: 'Sensor no accesible',
   awaiting_first_sample: 'En espera de la primera lectura confirmada',
   series_paused: 'Serie pausada',

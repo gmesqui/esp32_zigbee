@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:web_socket_channel/status.dart' as ws_status;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'gateway_policy.dart';
+import 'gateway_socket_browser.dart'
+    if (dart.library.io) 'gateway_socket_io.dart';
+
 void main() {
   runApp(const HomebridgeSimulatorApp());
 }
@@ -42,7 +46,14 @@ class HomebridgeSimulatorApp extends StatelessWidget {
 }
 
 class SimulatorScreen extends StatefulWidget {
-  const SimulatorScreen({super.key});
+  const SimulatorScreen({
+    super.key,
+    this.openSocket = openGatewaySocket,
+    this.tokenInFrame = sendsTokenInFrame,
+  });
+
+  final WebSocketChannel Function(Uri, String) openSocket;
+  final bool tokenInFrame;
 
   @override
   State<SimulatorScreen> createState() => _SimulatorScreenState();
@@ -52,6 +63,9 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
   final _hostController = TextEditingController(text: _defaultMdnsName);
   final _portController = TextEditingController(text: _defaultPort);
   final _pathController = TextEditingController(text: _defaultPath);
+  final _tokenController = TextEditingController();
+  final _access = GatewayAccess();
+  Timer? _authorizationTimeout;
   final _jsonController = TextEditingController();
   final _deviceIdController = TextEditingController();
   final _logScrollController = ScrollController();
@@ -108,28 +122,51 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
 
   @override
   void dispose() {
+    _authorizationTimeout?.cancel();
+    _clearPendingCommands();
     _subscription?.cancel();
     _channel?.sink.close(ws_status.goingAway);
     _hostController.dispose();
     _portController.dispose();
     _pathController.dispose();
+    _tokenController.dispose();
     _jsonController.dispose();
     _deviceIdController.dispose();
     _logScrollController.dispose();
     super.dispose();
   }
 
-  Uri _buildUri() {
+  Uri? _buildUri() {
+    try {
+      final uri = _parseUri();
+      if (uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment ||
+          uri.port < 1 ||
+          uri.port > 65535) {
+        return null;
+      }
+      return uri;
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  Uri _parseUri() {
     final hostText = _hostController.text.trim();
     if (hostText.startsWith('ws://') || hostText.startsWith('wss://')) {
       return Uri.parse(hostText);
     }
 
-    final port = int.tryParse(_portController.text.trim());
+    final port = int.parse(_portController.text.trim());
     var path = _pathController.text.trim();
     if (path.isEmpty) {
       path = _defaultPath;
     }
+    if (path.contains('?') || path.contains('#')) throw const FormatException();
     if (!path.startsWith('/')) {
       path = '/$path';
     }
@@ -148,38 +185,103 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
     }
 
     final uri = _buildUri();
-    setState(() => _connecting = true);
+    if (uri == null) {
+      _addLog(
+        _LogDirection.error,
+        'Introduce una dirección WS válida sin usuario, consulta ni fragmento.',
+      );
+      return;
+    }
+    final token = _tokenController.text.trim();
+    if (token.isNotEmpty && !validOperatorToken(token)) {
+      _addLog(
+        _LogDirection.error,
+        'La clave de operador debe contener 64 caracteres hexadecimales en minúsculas.',
+      );
+      return;
+    }
+    setState(() {
+      _connecting = true;
+      _inventoryById.clear();
+      _stateById.clear();
+      _inventoryStreams.clear();
+      _stateStreams.clear();
+    });
     _addLog(_LogDirection.system, 'Conectando a $uri');
 
+    WebSocketChannel? opening;
+    StreamSubscription<dynamic>? subscription;
     try {
-      final channel = WebSocketChannel.connect(uri);
-      await channel.ready.timeout(const Duration(seconds: 5));
-      _subscription = channel.stream.listen(
-        _handleIncoming,
-        onDone: _handleDisconnected,
+      final channel = widget.openSocket(uri, token);
+      opening = channel;
+      _channel = channel;
+      // Some channel implementations deliver a failed handshake on both
+      // ready and stream. Subscribe before awaiting the handshake.
+      subscription = channel.stream.listen(
+        (message) {
+          if (mounted && identical(_channel, channel)) _handleIncoming(message);
+        },
+        onDone: () {
+          if (mounted && identical(_channel, channel)) _handleDisconnected();
+        },
         onError: (Object error) {
-          _addLog(_LogDirection.error, 'Error WS: $error');
+          if (!mounted || !identical(_channel, channel)) return;
+          _addLog(_LogDirection.error, 'Error de transporte WebSocket');
           _handleDisconnected();
         },
       );
+      _subscription = subscription;
+      await channel.ready.timeout(const Duration(seconds: 5));
+      if (!mounted || !identical(_channel, channel)) {
+        await channel.sink.close(ws_status.goingAway);
+        return;
+      }
 
       setState(() {
-        _channel = channel;
         _connected = true;
         _connecting = false;
       });
       _addLog(_LogDirection.system, 'Conectado');
 
+      if (token.isNotEmpty) {
+        final request = _access.request(
+          _allocateMsgId(),
+          token,
+          inFrame: widget.tokenInFrame,
+        );
+        // The authorization frame may carry the operator key. Bypass the
+        // message composer and traffic log for this handshake.
+        channel.sink.add(jsonEncode(request));
+        _authorizationTimeout = Timer(const Duration(seconds: 5), () {
+          setState(_access.reset);
+          _addLog(
+            _LogDirection.error,
+            'El coordinador no confirmó el acceso. Modo de lectura.',
+          );
+        });
+      }
       if (_sendHelloOnConnect) {
         _sendObject(_helloMessage());
       }
-    } on Object catch (error) {
-      setState(() => _connecting = false);
-      _addLog(_LogDirection.error, 'No se pudo conectar: $error');
+    } on Object {
+      await subscription?.cancel();
+      await opening?.sink.close(ws_status.goingAway);
+      if (!mounted || !identical(_channel, opening)) return;
+      _authorizationTimeout?.cancel();
+      setState(() {
+        _channel = null;
+        _subscription = null;
+        _connecting = _connected = false;
+        _access.reset();
+        _clearPendingCommands();
+      });
+      _addLog(_LogDirection.error, 'No se pudo conectar al coordinador');
     }
   }
 
   Future<void> _disconnect() async {
+    _authorizationTimeout?.cancel();
+    _access.reset();
     final channel = _channel;
     _subscription?.cancel();
     _subscription = null;
@@ -195,7 +297,7 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
         _clearPendingCommands();
       });
     }
-    _addLog(_LogDirection.system, 'Desconectado');
+    if (mounted) _addLog(_LogDirection.system, 'Desconectado');
   }
 
   void _handleDisconnected() {
@@ -203,7 +305,9 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
       return;
     }
 
+    _authorizationTimeout?.cancel();
     setState(() {
+      _access.reset();
       _connected = false;
       _connecting = false;
       _channel = null;
@@ -244,6 +348,17 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
       case 'cmd_result':
         _handleCmdResult(message);
         break;
+      case 'authorize_result':
+        if (_access.accept(message)) {
+          _authorizationTimeout?.cancel();
+          _addLog(
+            _LogDirection.system,
+            _access.authorized
+                ? 'Acceso de operador confirmado'
+                : 'Clave rechazada. Modo de lectura.',
+          );
+        }
+        break;
       case 'error':
         _handleCmdError(message);
         break;
@@ -272,14 +387,27 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
       return;
     }
 
-    _trackOutgoingCommand(decoded);
-    _channel!.sink.add(text);
-    _addLog(_LogDirection.tx, text);
+    _sendMessage(decoded, text);
   }
 
   void _sendObject(Map<String, dynamic> message) {
+    _sendMessage(message, _pretty(message));
+  }
+
+  void _sendMessage(Object? message, String text) {
+    if (!_access.canSend(message)) {
+      _addLog(
+        _LogDirection.error,
+        'Mensaje bloqueado. Gestiona el acceso con la clave de operador en la conexión.',
+      );
+      return;
+    }
+    if (message is Map &&
+        _pendingCommandsByMsgId.containsKey(message['msg_id'])) {
+      _addLog(_LogDirection.error, 'Ese msg_id ya espera una confirmación.');
+      return;
+    }
     _trackOutgoingCommand(message);
-    final text = _pretty(message);
     _channel?.sink.add(text);
     _addLog(_LogDirection.tx, text);
   }
@@ -358,11 +486,12 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
   int _allocateMsgId() => _nextMsgId++;
 
   void _addLog(_LogDirection direction, String rawText) {
+    final safeText = redactGatewayLog(rawText, _tokenController.text.trim());
     final entry = _LogEntry(
       direction: direction,
       timestamp: DateTime.now(),
-      text: _formatPayload(rawText),
-      messageType: _extractMessageType(rawText),
+      text: _formatPayload(safeText),
+      messageType: _extractMessageType(safeText),
     );
 
     setState(() {
@@ -414,9 +543,6 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
           ..addEntries(
             devices.map((device) => MapEntry(device.deviceId, device)),
           );
-        for (final device in devices) {
-          _removePendingForDevice(device.deviceId);
-        }
         _dropPendingForUnknownDevices();
       },
     );
@@ -516,12 +642,6 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
         }
 
         if (type == 'event') {
-          final changes = _asStringKeyedMap(data['changes']);
-          if (changes != null &&
-              (changes.containsKey('state') ||
-                  changes.containsKey('reachable'))) {
-            _removePendingForDevice(deviceId);
-          }
           _stateById[deviceId] = _applyChangesToSnapshot(existingState, data);
         }
       }
@@ -556,7 +676,7 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
       return;
     }
 
-    final msgId = _asInt(json['msg_id']);
+    final msgId = json['msg_id'];
     final data = _asStringKeyedMap(json['data']);
     final params = _asStringKeyedMap(data?['params']);
     final deviceId = _asString(data?['device_id']);
@@ -564,7 +684,7 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
     final command = _asString(data?['command']);
     final state = params?['state'];
 
-    if (msgId == null ||
+    if (msgId is! int ||
         deviceId == null ||
         cluster != 'onoff' ||
         command != 'set' ||
@@ -576,7 +696,14 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
       msgId: msgId,
       deviceId: deviceId,
       desiredState: state,
-      previousState: _stateById[deviceId]?.state['state']?.boolValue,
+      timeout: Timer(const Duration(seconds: 15), () {
+        if (!mounted) return;
+        setState(() => _takePendingCommand(msgId));
+        _addLog(
+          _LogDirection.error,
+          'El coordinador no confirmó la orden $msgId.',
+        );
+      }),
     );
 
     setState(() {
@@ -587,10 +714,10 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
   }
 
   void _handleCmdResult(Map<String, dynamic> message) {
-    final replyTo = _asInt(message['reply_to']);
+    final replyTo = message['reply_to'];
     final data = _asStringKeyedMap(message['data']);
 
-    if (replyTo == null) {
+    if (replyTo is! int) {
       return;
     }
 
@@ -600,9 +727,7 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
         return;
       }
 
-      final status = _asString(data['status']);
-      final applied = data['applied'] == true;
-      if (status == 'ok' && applied) {
+      if (confirmsCommand(data)) {
         final snapshot =
             _stateById[pending.deviceId] ??
             _StateDeviceSnapshot.empty(pending.deviceId);
@@ -622,8 +747,8 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
   }
 
   void _handleCmdError(Map<String, dynamic> message) {
-    final replyTo = _asInt(message['reply_to']);
-    if (replyTo == null) {
+    final replyTo = message['reply_to'];
+    if (replyTo is! int) {
       return;
     }
 
@@ -637,6 +762,7 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
     if (pending == null) {
       return null;
     }
+    pending.timeout.cancel();
 
     final current = _pendingCommandsByDeviceId[pending.deviceId];
     if (current?.msgId == msgId) {
@@ -649,20 +775,21 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
     final existing = _pendingCommandsByDeviceId.remove(deviceId);
     if (existing != null) {
       _pendingCommandsByMsgId.remove(existing.msgId);
+      existing.timeout.cancel();
     }
   }
 
   void _dropPendingForUnknownDevices() {
     final validIds = <String>{..._inventoryById.keys, ..._stateById.keys};
-    _pendingCommandsByDeviceId.removeWhere(
-      (deviceId, _) => !validIds.contains(deviceId),
-    );
-    _pendingCommandsByMsgId.removeWhere(
-      (_, pending) => !validIds.contains(pending.deviceId),
-    );
+    for (final id in _pendingCommandsByDeviceId.keys.toList()) {
+      if (!validIds.contains(id)) _removePendingForDevice(id);
+    }
   }
 
   void _clearPendingCommands() {
+    for (final pending in _pendingCommandsByMsgId.values) {
+      pending.timeout.cancel();
+    }
     _pendingCommandsByMsgId.clear();
     _pendingCommandsByDeviceId.clear();
   }
@@ -872,6 +999,19 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
                   decoration: const InputDecoration(labelText: 'Ruta'),
                 ),
               ),
+              SizedBox(
+                width: 205,
+                child: TextField(
+                  controller: _tokenController,
+                  enabled: !_connecting && !_connected,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Clave de operador (opcional)',
+                  ),
+                ),
+              ),
               SegmentedButton<bool>(
                 segments: const [
                   ButtonSegment(
@@ -911,7 +1051,11 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
           ),
           const SizedBox(height: 10),
           Text(
-            _buildUri().toString(),
+            _connected
+                ? (_access.authorized
+                      ? 'Acceso de operador'
+                      : 'Modo de lectura')
+                : 'Conecta sin clave para acceder en modo de lectura.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
               fontFamily: 'monospace',
@@ -1110,7 +1254,10 @@ class _SimulatorScreenState extends State<SimulatorScreen> {
                       final device = devices[index];
                       return _DeviceTile(
                         device: device,
-                        canSend: _canSend,
+                        canSend:
+                            _canSend &&
+                            _access.authorized &&
+                            device.pendingCommand == null,
                         onUseDeviceId: () =>
                             _loadDeviceIntoComposer(device.deviceId),
                         onToggleSwitch: device.supportsSwitch
@@ -1760,13 +1907,13 @@ class _PendingDeviceCommand {
     required this.msgId,
     required this.deviceId,
     required this.desiredState,
-    required this.previousState,
+    required this.timeout,
   });
 
   final int msgId;
   final String deviceId;
   final bool desiredState;
-  final bool? previousState;
+  final Timer timeout;
 }
 
 class _TrackedDevice {
@@ -1800,8 +1947,7 @@ class _TrackedDevice {
     null => 'Sin reachability',
   };
 
-  bool? get switchValue =>
-      pendingCommand?.desiredState ?? snapshot?.state['state']?.boolValue;
+  bool? get switchValue => snapshot?.state['state']?.boolValue;
 
   String get metaSummary {
     final parts = <String>[];
@@ -1817,7 +1963,8 @@ class _TrackedDevice {
   }
 
   List<MapEntry<String, _AttributeValue>> get stateEntries {
-    final entries = snapshot?.state.entries.toList() ?? const [];
+    final entries = snapshot?.state.entries.toList();
+    if (entries == null) return const [];
     entries.sort((left, right) => left.key.compareTo(right.key));
     return entries;
   }

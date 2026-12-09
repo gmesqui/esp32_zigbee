@@ -73,6 +73,10 @@ Configuración equivalente por partes:
 }
 ```
 
+### Control de actuadores
+
+El ejemplo anterior permite observar el inventario y los sensores. Para escribir, añade `writeToken` en la configuración privada del plugin. Obtén sus 64 caracteres desde la consola física del coordinador con la tecla `k`. El plugin usa ese valor en la cabecera de apertura del WebSocket. El cambio de estado en Casa termina cuando el coordinador observa el valor en el endpoint correspondiente. Una instalación con firmware anterior necesita actualizar el coordinador para confirmar escrituras. La telemetría sigue disponible durante la migración.
+
 ## Cómo modela accesorios
 
 Un dispositivo Zigbee se convierte en un accesorio Homebridge si al menos tiene
@@ -84,6 +88,8 @@ una capacidad con traducción útil a HomeKit:
 - `illuminance_sensor`
 - `occupancy_sensor`
 - `ias_zone_sensor`
+
+El IEEE mantiene la identidad del canal principal. En un equipo con el mismo clúster en varios endpoints, cada canal adicional tiene su propia identidad `IEEE/ep/n`. El plugin conserva las identidades existentes durante una reentrevista y propaga las desconexiones del dispositivo a todos sus canales.
 
 `battery_sensor` se publica como servicio adicional cuando el accesorio ya tiene
 otro servicio principal.

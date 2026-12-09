@@ -14,12 +14,12 @@ void ws_client_session_init(void)
 {
     memset(s_sessions, 0, sizeof(s_sessions));
     s_next_msg_id = 1;
-    s_generation = 0;
+    s_generation = esp_random();
     s_session_mutex = xSemaphoreCreateMutex();
     configASSERT(s_session_mutex);
 }
 
-bool ws_client_session_open(httpd_handle_t server, int sockfd)
+bool ws_client_session_open(httpd_handle_t server, int sockfd, bool may_write)
 {
     bool opened = false;
 
@@ -45,18 +45,16 @@ bool ws_client_session_open(httpd_handle_t server, int sockfd)
         ws_client_session_snapshot_t *session = &s_sessions[slot];
         memset(session, 0, sizeof(*session));
         session->active = true;
+        session->may_write = may_write;
         session->server = server;
         session->sockfd = sockfd;
-        session->session_id = esp_random();
-        if (session->session_id == 0) {
-            session->session_id = 1;
-        }
         session->next_msg_id = 1;
         s_generation++;
         if (s_generation == 0) {
             s_generation = 1;
         }
         session->generation = s_generation;
+        session->session_id = s_generation;
         opened = true;
     }
 
@@ -93,6 +91,36 @@ bool ws_client_session_is_active(void)
     }
     xSemaphoreGive(s_session_mutex);
     return active;
+}
+
+bool ws_client_session_set_access(int fd, uint32_t session, bool allow)
+{
+    bool found = false;
+    xSemaphoreTake(s_session_mutex, portMAX_DELAY);
+    for (unsigned i=0; i<WS_CLIENT_SESSION_MAX; ++i) {
+        if (ws_client_session_is_target(&s_sessions[i],fd,session)) {
+            s_sessions[i].may_write = allow;
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_session_mutex);
+    return found;
+}
+
+bool ws_client_session_get(int fd, ws_client_session_snapshot_t *out)
+{
+    bool found = false;
+    xSemaphoreTake(s_session_mutex, portMAX_DELAY);
+    for (unsigned i = 0; i < WS_CLIENT_SESSION_MAX; ++i) {
+        if (s_sessions[i].active && s_sessions[i].sockfd == fd) {
+            *out = s_sessions[i];
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(s_session_mutex);
+    return found;
 }
 
 bool ws_client_session_matches(int sockfd)
