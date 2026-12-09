@@ -27,7 +27,7 @@ idf_component_register(
         "eth_driver.c"
         "time_sync.c"
         "tcp_console.c"
-    EMBED_TXTFILES "ota_public.pem"
+    EMBED_TXTFILES "ota_public.pem" "coordinator_panel_ota.js"
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash

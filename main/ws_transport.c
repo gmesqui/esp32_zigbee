@@ -978,7 +978,13 @@ static const char s_web_index_html[] =
 "<label>Max sleepy (s)<input id=\"report_sleepy_max_s\" type=\"number\" min=\"300\" max=\"43200\"></label>"
 "<label>Margen probe (s)<input id=\"presence_probe_grace_s\" type=\"number\" min=\"5\" max=\"3600\"></label>"
 "<label>Margen offline (s)<input id=\"presence_offline_grace_s\" type=\"number\" min=\"10\" max=\"7200\"></label>"
-"</div><div class=\"actions\"><button id=\"save\">Guardar</button><button class=\"secondary\" id=\"refresh\">Actualizar</button></div><div class=\"msg\" id=\"msg\"></div></section>"
+"</div><div class=\"actions\"><button id=\"save\">Guardar</button><button class=\"secondary\" id=\"refresh\">Actualizar</button></div><div class=\"msg\" id=\"msg\"></div>"
+"<h2>Actualizar firmware</h2><p id=\"otaInstalled\">Consultando el firmware instalado…</p>"
+"<form id=\"otaForm\"><div class=\"grid\"><label>Aplicación del coordinador (.bin)<input type=\"file\" id=\"otaBin\" accept=\".bin\" required></label>"
+"<label>Firma de la aplicación (.sig)<input type=\"file\" id=\"otaSignature\" required></label></div>"
+"<p>La instalación reiniciará el coordinador e interrumpirá temporalmente el servicio Zigbee.</p>"
+"<div class=\"actions\"><button id=\"otaInstall\" type=\"submit\" disabled>Instalar y reiniciar</button><button type=\"button\" id=\"otaCheck\" class=\"secondary\">Comprobar estado</button><button type=\"button\" id=\"otaDismiss\" class=\"secondary\" hidden>Dejar de comprobar</button></div></form>"
+"<progress id=\"otaProgress\" aria-label=\"Envío de firmware\" max=\"100\" value=\"0\" hidden></progress><div id=\"otaResult\" class=\"msg\" role=\"status\"></div></section>"
 "<section class=\"page\" id=\"page-actions\"><h2>Join</h2><div class=\"actions\"><button id=\"joinOpen\">Abrir join</button><button class=\"warn\" id=\"joinClose\">Cerrar join</button></div><h2>Acciones</h2><div class=\"actions\"><button class=\"secondary\" id=\"timeResync\">Sincronizar hora</button><button class=\"secondary\" id=\"configureAll\">Reconfigurar reporting en todos</button><button class=\"secondary\" id=\"closeWs\">Cerrar WebSocket</button><button class=\"warn\" id=\"eraseCache\">Borrar cache dispositivos</button><button class=\"warn\" id=\"reboot\">Reiniciar</button><button class=\"warn\" id=\"zbReset\">Reset red Zigbee</button></div></section>"
 "<section class=\"page\" id=\"page-devices\"><h2>Dispositivos</h2><div class=\"toolbar\"><label>Buscar<input id=\"deviceSearch\" placeholder=\"nombre, IEEE o modelo\"></label><label>Filtro<select id=\"deviceFilter\"><option value=\"all\">Todos</option><option value=\"online\">Online</option><option value=\"offline\">Offline</option><option value=\"sleepy\">Sleepy</option><option value=\"router\">Routers / always-on</option><option value=\"reporting\">Reporting pendiente</option></select></label></div><table><thead><tr><th>Nombre</th><th>IEEE</th><th>Estado</th><th>Lecturas</th><th>Modelo</th><th>Acciones</th></tr></thead><tbody id=\"devices\"></tbody></table></section>"
 "<section class=\"page\" id=\"page-device\"><div id=\"devicePage\" class=\"stack\"></div></section>"
@@ -1087,7 +1093,7 @@ static const char s_web_index_html[] =
 "async function devAction(url,id){try{await j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id})});setMsg('Accion enviada');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function postAction(url,msg,confirmAction){try{const headers={'Content-Type':'application/json'};if(confirmAction)headers['X-Confirm-Action']=confirmAction;await j(url,{method:'POST',headers,body:'{}'});setMsg(msg);setTimeout(()=>load().catch(()=>{}),800)}catch(e){setMsg('Error: '+e.message)}}"
 "populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&!wsLive)load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
-"</script></body></html>";
+"</script><script defer src=\"/ui/firmware.js\"></script></body></html>";
 
 static void web_resp_close_after_send(httpd_req_t *req)
 {
@@ -1330,6 +1336,14 @@ static esp_err_t web_index_handler(httpd_req_t *req)
     web_resp_close_after_send(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, s_web_index_html, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t web_ota_script_handler(httpd_req_t *req)
+{
+    extern const char script[] asm("_binary_coordinator_panel_ota_js_start");
+    httpd_resp_set_type(req, "application/javascript; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    return httpd_resp_send(req, script, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t web_get_config_handler(httpd_req_t *req)
@@ -2512,6 +2526,14 @@ static esp_err_t start_server(void)
         return err;
     }
 
+    const httpd_uri_t ota_script_uri = {
+        .uri = "/ui/firmware.js",
+        .method = HTTP_GET,
+        .handler = web_ota_script_handler,
+    };
+    err = httpd_register_uri_handler(s_server, &ota_script_uri);
+    if (err != ESP_OK) return err;
+
     httpd_uri_t devices_page_uri = {
         .uri = "/devices",
         .method = HTTP_GET,
@@ -2727,7 +2749,8 @@ static esp_err_t start_server(void)
         .handler = web_post_zigbee_factory_reset_handler,
         .user_ctx = NULL,
     };
-    return httpd_register_uri_handler(s_server, &zb_factory_reset_uri);
+    err = httpd_register_uri_handler(s_server, &zb_factory_reset_uri);
+    return err == ESP_OK ? coordinator_ota_register_panel(s_server) : err;
 }
 
 static void ws_task(void *arg)
