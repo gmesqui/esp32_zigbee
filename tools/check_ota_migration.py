@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-from coordinator_ota import image_info, SLOT_SIZE
+from coordinator_ota import CHIPS, image_info, SLOT_SIZE
 
 DATA = {
     "nvs": (1, 2, 0x9000, 0x20000),
@@ -29,11 +29,7 @@ def layout(raw):
     return actual
 
 
-def check(backup, build):
-    data = backup.read_bytes()
-    if len(data) != 0x400000 or layout(data[0x8000:0x9000]) != OLD:
-        raise ValueError("Se requiere una copia completa de la tabla factory original de 4 MiB.")
-    chip, _, _ = image_info(data[0x40000:])
+def checked_images(build, chip):
     cfg = json.loads((build / "flasher_args.json").read_text())
     if cfg["extra_esptool_args"]["chip"] != chip or cfg["flash_settings"]["flash_size"] != "4MB":
         raise ValueError("Destino de compilación incompatible.")
@@ -48,8 +44,20 @@ def check(backup, build):
         erase_end = start + ((len(payload)+4095)//4096)*4096
         if not payload or erase_end > ranges[start]:
             raise ValueError(f"Escritura fuera del rango previsto en {start:#x}.")
+    loader = images[boot]
+    if len(loader) < 24 or loader[0] != 0xe9 or CHIPS.get(int.from_bytes(loader[12:14], "little")) != chip:
+        raise ValueError("El bootloader no corresponde al chip de destino.")
     if images[0x3c000] != b"\xff"*8192 or layout(images[0x8000]) != NEW or image_info(images[0x40000])[0] != chip:
         raise ValueError("Los archivos de carga no coinciden con la migración.")
+    return images
+
+
+def check(backup, build):
+    data = backup.read_bytes()
+    if len(data) != 0x400000 or layout(data[0x8000:0x9000]) != OLD:
+        raise ValueError("Se requiere una copia completa de la tabla factory original de 4 MiB.")
+    chip, _, _ = image_info(data[0x40000:])
+    checked_images(build, chip)
     if data[0x2a000:0x3a000] == b"\xff"*0x10000:
         raise ValueError("La copia no contiene almacenamiento Zigbee inicializado.")
     print(f"Coordinador {chip}. SHA-256 de la copia: {hashlib.sha256(data).hexdigest()}")

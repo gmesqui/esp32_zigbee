@@ -6,26 +6,16 @@ El C5 y el C6 reciben la aplicación por el W5500 en el puerto TCP 8082. Homebri
 
 La migración necesita acceso serie porque el firmware anterior carece de receptor OTA. Identifica la unidad por su chip y su IEEE de coordinador. Antes de apagarla guarda el estado de la API, incluidos canal, PAN ID, PAN extendido y direcciones IEEE de los dispositivos. Usa una carpeta privada nueva por unidad. Los volcados contienen claves de la red.
 
-En los ejemplos se usa el C6. Para el C5 cambia a `chip=esp32c5` y `build=build-c5`. Elige el puerto concreto de ese coordinador. Activa ESP-IDF 5.5.3 desde la raíz del repositorio. Para compilar, usa las [configuraciones C5 y C6](entorno-macos.md#firmware). Comprueba que el bootloader compilado tiene habilitado `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`.
+Activa ESP-IDF 5.5.3 y compila el chip del coordinador. Comprueba que el bootloader tiene habilitado `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`. Guarda el estado de la API antes de intervenir. Selecciona una instancia de ESP Serie y la MAC esperada del inventario. En Windows, sigue el [procedimiento por instancia](../README.md#recuperación-por-usb-en-windows). En macOS o Linux:
 
 ```sh
-. "$HOME/esp/esp-idf/export.sh"
-chip=esp32c6
-build=build-c6
-port=/dev/cu.PUERTO_DEL_COORDINADOR
-host=esp32-zigbee.local
 umask 077
 copia=$(mktemp -d "$HOME/zigbee-migracion.XXXXXXXX")
 curl -fsS "http://$host:8080/api/status" -o "$copia/antes.json"
-python -m esptool --chip "$chip" -p "$port" --after no_reset read_flash 0 0x400000 "$copia/flash.bin"
-python tools/check_ota_migration.py "$copia/flash.bin" "$build"
+python tools/serial_install.py --instance "$instancia" --expected-mac "$mac" --build "$build" --backup "$copia/flash.bin"
 ```
 
-Continúa únicamente si terminó el verificador con éxito y reconoces la unidad. Comprueba que en `antes.json` aparecen la red y los dispositivos esperados. El verificador lee la tabla real de la copia, reconoce el producto/chip, comprueba los sectores que va a escribir la compilación y muestra las huellas de las particiones preservadas. Conserva la copia en un lugar privado. Si falla la lectura de los 4 MiB, repítela a 115200 baudios con `--no-stub`, o revisa la conexión antes de escribir.
-
-```sh
-idf.py -B "$build" -p "$port" flash
-```
+El instalador lee los 4 MiB de la unidad identificada, comprueba el SHA-256 devuelto por la sesión, reconoce el producto y valida la tabla y las escrituras antes de enviar el trabajo. Una copia antigua no acredita la identidad de la placa conectada ahora.
 
 Esta primera carga escribe el bootloader, la tabla, los dos sectores de metadatos OTA y la aplicación en `0x40000`. NVS, PHY, `zb_storage` y `zb_fct` conservan sus direcciones y contenido. Evita el borrado completo y el restablecimiento de fábrica. Una interrupción de esta primera escritura puede requerir repetirla por serie. Una vez conectada la placa por Ethernet, compara `/api/status` con la captura anterior y espera actividad de un dispositivo conocido con la admisión de dispositivos cerrada. Conserva esta evidencia antes de continuar con la primera OTA.
 

@@ -1,9 +1,6 @@
-# Uso (desde la raiz del repo): .\idf-with-com7.ps1 build | flash | monitor | flash monitor | ...
-# Tras flashear: .\flash-monitor.ps1  (flash + monitor en la misma sesion)
-# Fija el puerto serie para esptool / idf.py (ESPPORT).
-$env:ESPPORT = "COM7"
-if (Test-Path "C:\Espressif\tools\Microsoft.v5.5.3.PowerShell_profile.ps1") {
-    . "C:\Espressif\tools\Microsoft.v5.5.3.PowerShell_profile.ps1"
+# Legacy build-only entry point.
+if ($args.Count -eq 1 -and $args[0] -eq 'build') {
+    & "$PSScriptRoot/build.ps1"
+    exit $LASTEXITCODE
 }
-Set-Location $PSScriptRoot
-idf.py @args
+throw 'Para cargar usa flash-monitor.ps1 con Instance, ExpectedMac, Backup y Build. Para consola usa monitor.ps1 -Instance ID.'

@@ -70,13 +70,7 @@ Para listar puertos, con ESP-IDF activado:
 python -m serial.tools.list_ports
 ```
 
-Para flashear una compilación ya revisada, elige la placa y el puerto adecuados:
-
-```sh
-idf.py -B build-c6 -p /dev/cu.usbmodem1101 flash monitor
-```
-
-El puerto puede cambiar al reconectar la placa. Sal del monitor con `Ctrl+]`.
+Para instalar o recuperar el coordinador mediante una instancia identificada de ESP Serie, sigue la [guía de migración y OTA](ota-ethernet.md).
 
 ## Homebridge e histórico
 

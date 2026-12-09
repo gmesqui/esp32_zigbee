@@ -352,11 +352,13 @@ Para macOS, consulta [Entorno de desarrollo en macOS](docs/entorno-macos.md),
 con las herramientas instaladas, la activación del entorno y los comandos para
 compilar ambas placas y ejecutar las aplicaciones del proyecto.
 
-En PowerShell:
+En PowerShell, carga el perfil de ESP-IDF de tu instalación para usar `idf.py`. Si el entorno ya está activo, ejecuta `./build.ps1`. También puedes activar el entorno al compilar pasando la ruta del perfil.
 
 ```powershell
-. "C:\Espressif\tools\Microsoft.v5.5.3.PowerShell_profile.ps1"
+./build.ps1 -IdfProfile 'C:\ruta\al\perfil-esp-idf.ps1'
 ```
+
+Para reutilizar la ruta en la sesión, guárdala en `ESP_IDF_POWERSHELL_PROFILE`.
 
 ## Compilar
 
@@ -380,27 +382,21 @@ idf.py build
 
 El coordinador C5 y el C6 admiten imágenes de aplicación firmadas sobre Ethernet. Para la migración de una unidad ya emparejada, la actualización ordinaria y la comprobación de dispositivos, sigue la [guía OTA](docs/ota-ethernet.md).
 
-## Flashear y monitorizar
+## Recuperación por USB en Windows
+
+Activa ESP-IDF, enumera los adaptadores con ESP Serie 0.1.1 o posterior y abre el puerto comprobado del coordinador. Obtén la MAC esperada del inventario de esa unidad. COM7 en el banco Windows corresponde al puente HomeKit. Elige una ruta nueva para la copia completa y conserva el archivo en privado.
 
 ```powershell
-.\flash-monitor.ps1
+$esp = Join-Path $env:LOCALAPPDATA 'ESPSerieWin/ESP-Serie.cmd'
+& $esp ports
+& $esp instances
+& $esp open $puertoCoordinador
+.\flash-monitor.ps1 -Instance $instancia -ExpectedMac $macCoordinador -Build $build -Backup $copiaNueva
 ```
 
-Solo monitorizar:
+ESP Serie comprueba la MAC en cada trabajo. Antes de escribir, se cotejan la copia obtenida de esa sesión, el producto instalado, el chip, la tabla y los segmentos de la compilación. Para una primera instalación en flash completamente vacía añade `-InitializeBlank`. Una copia que contenga firmware HomeKit se rechaza incluso si el chip es otro C5. En una unidad con OTA habilitada, la vía ordinaria es Ethernet.
 
-```powershell
-.\monitor.ps1
-```
-
-Flashear con argumentos adicionales:
-
-```powershell
-.\idf-with-com7.ps1 flash monitor
-```
-
-En ESP32-C6 Super Mini, usa el puerto COM del USB-C nativo de la placa; `sdkconfig.defaults.esp32c6` deja la consola en USB Serial/JTAG.
-
-Salir del monitor: `Ctrl+]`
+Para seguir la consola de una sesión existente usa `.\monitor.ps1 -Instance $instancia`. En macOS o Linux, la misma comprobación está disponible mediante `tools/serial_install.py --help` con ESP-IDF y el cliente `esp-serie`.
 
 ---
 
