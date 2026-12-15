@@ -5,7 +5,6 @@
 #include "nvs.h"
 #include "utils.h"
 #include "app_config.h"
-#include "gateway_access.h"
 #include "device_manager.h"
 #include "nvs_cache.h"
 #include "zcl_handler.h"
@@ -37,7 +36,6 @@ void app_main(void)
 
     // 2. Application configuration stored in NVS
     app_config_init();
-    gateway_access_init();
 
     // 3. Zigbee event bus (neutral layer; must be before any emitters or consumers)
     zb_events_init();

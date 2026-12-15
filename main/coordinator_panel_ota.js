@@ -1,10 +1,9 @@
-// Loaded by the password protected coordinator panel.
+// Development coordinator panel. ESP-IDF verifies the embedded image digest.
 (() => {
     if (location.pathname !== '/config') return;
 
     const form = document.getElementById('otaForm');
     const binary = document.getElementById('otaBin');
-    const signature = document.getElementById('otaSignature');
     const install = document.getElementById('otaInstall');
     const check = document.getElementById('otaCheck');
     const dismiss = document.getElementById('otaDismiss');
@@ -27,11 +26,11 @@
     }
 
     function controls() {
-        binary.disabled = signature.disabled = active;
+        binary.disabled = active;
         check.disabled = active;
         dismiss.hidden = active || !pending;
         install.disabled = active || Boolean(pending) || !info?.confirmed || info.busy ||
-            !info.next_slot || !binary.files[0] || !signature.files[0];
+            !info.next_slot || !binary.files[0];
     }
 
     async function readStatus() {
@@ -39,10 +38,6 @@
         const timer = setTimeout(() => aborter.abort(), 4500);
         try {
             const response = await fetch('/api/ota', {cache: 'no-store', signal: aborter.signal});
-            if (response.status === 401) {
-                location.assign('/config');
-                throw Error('La sesión del panel ha caducado. Inicia sesión para continuar la comprobación.');
-            }
             if (!response.ok) throw Error();
             const data = await response.json();
             if (data.product !== 'esp32_zigbee3' || !Object.hasOwn(chips, data.chip) ||
@@ -60,12 +55,13 @@
     }
 
     async function imageIdentity(file, target) {
-        if (file.size < 288 || !Number.isSafeInteger(target.max_image_bytes) ||
+        if (file.size < 4096 || !Number.isSafeInteger(target.max_image_bytes) ||
             file.size > target.max_image_bytes) throw Error('El binario no cabe en la partición de destino o está incompleto.');
         const header = new Uint8Array(await file.slice(0, 288).arrayBuffer());
         const view = new DataView(header.buffer);
         if (header[0] !== 0xe9 || view.getUint32(32, true) !== 0xabcd5432 ||
             view.getUint16(12, true) !== chips[target.chip]) throw Error('El binario no corresponde al chip del coordinador.');
+        if (header[23] !== 1) throw Error('Falta el resumen SHA-256 de la aplicación.');
         function field(start) {
             const bytes = header.subarray(start, start + 32);
             const end = bytes.indexOf(0);
@@ -78,24 +74,16 @@
             oldBoot: target.boot_id, chip: target.chip};
     }
 
-    async function readSignature(file) {
-        if (file.size < 8 || file.size > 72) throw Error('Selecciona el archivo de firma ECDSA en formato DER.');
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (bytes[0] !== 0x30 || bytes[1] !== bytes.length - 2) throw Error('La firma no tiene formato DER.');
-        return btoa(String.fromCharCode(...bytes));
-    }
-
-    function upload(file, releaseSignature, bootId) {
+    function upload(file, bootId) {
         return new Promise(resolve => {
             const request = new XMLHttpRequest();
             request.open('POST', '/api/ota');
             request.timeout = 210000;
             request.setRequestHeader('Content-Type', 'application/octet-stream');
-            request.setRequestHeader('X-Image-Signature', releaseSignature);
             request.setRequestHeader('X-OTA-Boot-ID', bootId);
             request.upload.onprogress = event => {
                 progress.value = Math.min(100, Math.floor(100 * event.loaded / file.size));
-                result.textContent = progress.value === 100 ? 'Imagen enviada. Verificando la firma en el coordinador…' :
+                result.textContent = progress.value === 100 ? 'Imagen enviada. Verificando la imagen en el coordinador…' :
                     'Enviando la aplicación · ' + progress.value + ' %';
             };
             request.onload = () => resolve(request.status);
@@ -144,7 +132,7 @@
         finally { active = false; controls(); }
     }
 
-    binary.onchange = signature.onchange = controls;
+    binary.onchange = controls;
     dismiss.onclick = () => {
         remember(null);
         result.textContent = 'Comprobación finalizada sin confirmar la actualización.';
@@ -159,7 +147,6 @@
         if (install.disabled) return;
         run(async () => {
             const file = binary.files[0];
-            const signed = await readSignature(signature.files[0]);
             // Validate the selection, then recheck the coordinator before upload.
             await imageIdentity(file, info);
             const current = await readStatus();
@@ -170,7 +157,7 @@
             progress.hidden = false;
             progress.value = 0;
             result.textContent = 'Enviando la aplicación…';
-            const status = await upload(file, signed, expected.oldBoot);
+            const status = await upload(file, expected.oldBoot);
             if (status === 409) {
                 // Browsers can replay POST on a reused connection when no
                 // response header arrived. The first request may have won.
@@ -180,14 +167,9 @@
                     return;
                 }
             }
-            if (status === 401) {
-                location.assign('/config');
-                return;
-            }
             if (status >= 400 && status < 500) {
                 remember(null);
-                const messages = {400: 'El coordinador rechazó la imagen.', 401: 'La sesión del panel ha caducado.',
-                    403: 'El coordinador rechazó la firma de la aplicación.',
+                const messages = {400: 'El coordinador rechazó la imagen.',
                     409: 'El coordinador tiene una actualización en curso o un arranque sin confirmar.',
                     413: 'La imagen supera el tamaño disponible.'};
                 throw Error(messages[status] || ('El coordinador rechazó la carga (HTTP ' + status + ').'));

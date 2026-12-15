@@ -8,7 +8,7 @@ const access = fs.readFileSync(path.join(__dirname, '../main/gateway_access.c'),
 const panel = source.split('\n').filter(line => /^"async function j\(/.test(line))
   .map(line => JSON.parse(line)).join('\n');
 
-test('el panel usa la sesión de cookie del mismo origen y no añade credenciales Bearer', async () => {
+test('el panel consulta y configura el coordinador directamente', async () => {
   const calls = [];
   const ctx = vm.createContext({fetch: async (url,opt) => {
     calls.push({url,opt});
@@ -20,20 +20,8 @@ test('el panel usa la sesión de cookie del mismo origen y no añade credenciale
   assert.equal(calls[0].opt.method,undefined);
   assert.equal(calls[1].opt.method,'PUT');
   assert.equal(calls[1].opt.headers.Authorization,undefined);
-  assert.match(source,/gateway_password_setup_allowed\(\)/);
-  assert.match(source,/mode:c\.hidden\?'login':'setup'/);
-  assert.match(source,/gateway_session_start\(req\)/);
-  assert.match(access,/SESSION_COOKIE "zigbee_session="/);
-});
-test('todas las rutas de escritura exigen una sesión antes de mutar', () => {
-  const routes = [...source.matchAll(/httpd_uri_t\s+\w+\s*=\s*\{([^}]+)\}/g)]
-    .map(match=>match[1]).filter(route=>/\.method\s*=\s*HTTP_(POST|PUT|DELETE|PATCH)/.test(route));
-  assert.ok(routes.length>=11);
-  for(const route of routes) {
-    const [,handler] = route.match(/\.handler\s*=\s*(\w+)/);
-    const guard = 'static esp_err_t '+handler+'(httpd_req_t *req)\n{\n    if (!gateway_can_write(req)) return deny_write(req);';
-    assert.ok(source.includes(guard),handler);
-  }
+  assert.doesNotMatch(source, /gateway_(?:can_write|password|session|panel_authorized)|\/api\/access|deny_write/);
+  assert.doesNotMatch(access, /Set-Cookie|Authorization|password/);
 });
 test('los resets requieren el encabezado específico antes de borrar', () => {
   for (const [handler,action,call] of [

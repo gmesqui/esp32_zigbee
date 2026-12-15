@@ -964,7 +964,7 @@ static const char s_web_index_html[] =
 ".ok{color:#167145}.bad{color:#a33b21}.msg{min-height:20px;color:#596775;font-size:13px}"
 "@media (prefers-color-scheme:dark){body{background:#11171c;color:#edf2f6}section{background:#172026;border-color:#2a3540}.metric{background:#1d2730;border-color:#2f3a45}.panel{border-color:#2a3540}.pill{background:#24313b;color:#d8e2ea}.label{color:#aeb9c2}input,select{background:#11171c;color:#edf2f6;border-color:#3b4854}th,td,.event{border-color:#2a3540}.detail{color:#aeb9c2}}"
 "</style></head><body><header><h1>ESP32 Zigbee Coordinator</h1></header>"
-"<nav><a href=\"/\" data-page=\"status\">Estado</a><a href=\"/devices\" data-page=\"devices\">Dispositivos</a><a href=\"/zigbee\" data-page=\"zigbee\">Zigbee</a><a href=\"/network\" data-page=\"network\">Red</a><a href=\"/events\" data-page=\"events\">Eventos</a><a href=\"/config\" data-page=\"config\">Configuracion</a><a href=\"/actions\" data-page=\"actions\">Acciones</a><button id=\"logout\" class=\"secondary\">Cerrar sesión</button></nav><main>"
+"<nav><a href=\"/\" data-page=\"status\">Estado</a><a href=\"/devices\" data-page=\"devices\">Dispositivos</a><a href=\"/zigbee\" data-page=\"zigbee\">Zigbee</a><a href=\"/network\" data-page=\"network\">Red</a><a href=\"/events\" data-page=\"events\">Eventos</a><a href=\"/config\" data-page=\"config\">Configuracion</a><a href=\"/actions\" data-page=\"actions\">Acciones</a></nav><main>"
 "<section class=\"page\" id=\"page-status\"><h2>Estado</h2><div class=\"actions\"><button class=\"secondary\" id=\"autoRefresh\">Pausar auto-refresh</button><button class=\"secondary\" id=\"exportJson\">Exportar JSON</button></div><div class=\"grid\" id=\"metrics\"></div><h2>Diagnostico</h2><div class=\"panel\" id=\"systemDiag\"></div></section>"
 "<section class=\"page\" id=\"page-config\"><h2>Configuracion</h2><div class=\"grid\">"
 "<label>Nombre mDNS<input id=\"mdns_hostname\" maxlength=\"31\"></label>"
@@ -981,7 +981,7 @@ static const char s_web_index_html[] =
 "</div><div class=\"actions\"><button id=\"save\">Guardar</button><button class=\"secondary\" id=\"refresh\">Actualizar</button></div><div class=\"msg\" id=\"msg\"></div>"
 "<h2>Actualizar firmware</h2><p id=\"otaInstalled\">Consultando el firmware instalado…</p>"
 "<form id=\"otaForm\"><div class=\"grid\"><label>Aplicación del coordinador (.bin)<input type=\"file\" id=\"otaBin\" accept=\".bin\" required></label>"
-"<label>Firma de la aplicación (.sig)<input type=\"file\" id=\"otaSignature\" required></label></div>"
+"</div>"
 "<p>La instalación reiniciará el coordinador e interrumpirá temporalmente el servicio Zigbee.</p>"
 "<div class=\"actions\"><button id=\"otaInstall\" type=\"submit\" disabled>Instalar y reiniciar</button><button type=\"button\" id=\"otaCheck\" class=\"secondary\">Comprobar estado</button><button type=\"button\" id=\"otaDismiss\" class=\"secondary\" hidden>Dejar de comprobar</button></div></form>"
 "<progress id=\"otaProgress\" aria-label=\"Envío de firmware\" max=\"100\" value=\"0\" hidden></progress><div id=\"otaResult\" class=\"msg\" role=\"status\"></div></section>"
@@ -1090,7 +1090,7 @@ static const char s_web_index_html[] =
 "async function renameDev(id,name){try{await j('/api/device/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id,new_name:name})});setMsg('Nombre guardado');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function devAction(url,id){try{await j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id})});setMsg('Accion enviada');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function postAction(url,msg,confirmAction){try{const headers={'Content-Type':'application/json'};if(confirmAction)headers['X-Confirm-Action']=confirmAction;await j(url,{method:'POST',headers,body:'{}'});setMsg(msg);setTimeout(()=>load().catch(()=>{}),800)}catch(e){setMsg('Error: '+e.message)}}"
-"document.getElementById('logout').onclick=async()=>{await fetch('/api/access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'logout'})});location.href='/'};populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&!wsLive)load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
+"populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&!wsLive)load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
 "</script><script defer src=\"/ui/firmware.js\"></script></body></html>";
 
 static void web_resp_close_after_send(httpd_req_t *req)
@@ -1145,16 +1145,6 @@ static esp_err_t web_send_error_json(httpd_req_t *req,
     httpd_resp_set_status(req, status == HTTPD_400_BAD_REQUEST ? "400 Bad Request" :
                                status == HTTPD_500_INTERNAL_SERVER_ERROR ? "500 Internal Server Error" :
                                "400 Bad Request");
-    return web_send_json(req, root);
-}
-
-static esp_err_t web_send_auth_error(httpd_req_t *req, const char *code, const char *message)
-{
-    cJSON *root = cJSON_CreateObject();
-    if (!root) return ESP_FAIL;
-    cJSON_AddStringToObject(root, "error", code);
-    cJSON_AddStringToObject(root, "message", message);
-    httpd_resp_set_status(req, "401 Unauthorized");
     return web_send_json(req, root);
 }
 
@@ -1314,38 +1304,6 @@ static esp_err_t web_read_json_body(httpd_req_t *req, cJSON **out)
     return ESP_OK;
 }
 
-static esp_err_t web_access_handler(httpd_req_t *req)
-{
-    if (req->method == HTTP_GET) {
-        cJSON *root = cJSON_CreateObject();
-        cJSON_AddBoolToObject(root, "configured", gateway_password_configured());
-        cJSON_AddBoolToObject(root, "setup_allowed", gateway_password_setup_allowed());
-        cJSON_AddBoolToObject(root, "authenticated", gateway_panel_authorized(req));
-        return web_send_json(req, root);
-    }
-    cJSON *body = NULL;
-    if (web_read_json_body(req, &body) != ESP_OK)
-        return web_send_error_json(req, HTTPD_400_BAD_REQUEST, "malformed_json", "Invalid JSON body");
-    cJSON *mode = cJSON_GetObjectItemCaseSensitive(body, "mode");
-    cJSON *password = cJSON_GetObjectItemCaseSensitive(body, "password");
-    bool ok = false;
-    if (cJSON_IsString(mode) && mode->valuestring && strcmp(mode->valuestring, "setup") == 0) {
-        ok = cJSON_IsString(password) && gateway_password_set(password->valuestring);
-        if (ok) gateway_session_start(req);
-    } else if (cJSON_IsString(mode) && mode->valuestring && strcmp(mode->valuestring, "login") == 0) {
-        ok = cJSON_IsString(password) && gateway_password_matches(password->valuestring);
-        if (ok) gateway_session_start(req);
-    } else if (cJSON_IsString(mode) && mode->valuestring && strcmp(mode->valuestring, "logout") == 0 && gateway_panel_authorized(req)) {
-        gateway_session_end(req);
-        ok = true;
-    }
-    cJSON_Delete(body);
-    if (!ok) return web_send_auth_error(req, "invalid_access", "Contraseña incorrecta o configuración inicial ya completada");
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddBoolToObject(root, "ok", true);
-    return web_send_json(req, root);
-}
-
 static void json_add_config(cJSON *root)
 {
     app_config_t cfg;
@@ -1374,11 +1332,6 @@ static void json_add_config(cJSON *root)
 static esp_err_t web_index_handler(httpd_req_t *req)
 {
     web_resp_close_after_send(req);
-    if (!gateway_password_configured() || !gateway_panel_authorized(req)) {
-        static const char login[] = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Acceso Zigbee</title><style>body{font:16px sans-serif;max-width:28rem;margin:12vh auto;padding:1rem}input,button{font:inherit;padding:.7rem;margin:.4rem 0;width:100%}</style><h1 id=t>Acceso al coordinador</h1><p id=m></p><form id=f><input id=p type=password minlength=8 maxlength=63 autocomplete=new-password required><input id=c type=password minlength=8 maxlength=63 autocomplete=new-password><button id=b>Entrar</button></form><script>fetch('/api/access').then(r=>r.json()).then(x=>{if(!x.configured&&x.setup_allowed){t.textContent='Crear contraseña del panel';m.textContent='Elige una contraseña de 8 a 63 caracteres.';c.hidden=false;b.textContent='Guardar contraseña'}else if(x.configured){c.hidden=true;m.textContent='Introduce la contraseña del panel.'}else{t.textContent='Acceso no disponible';m.textContent='No se puede leer la configuración de acceso. Revisa el almacenamiento NVS.';p.disabled=true;b.disabled=true}});f.onsubmit=async e=>{e.preventDefault();if(!c.hidden&&p.value!==c.value){m.textContent='Las contraseñas no coinciden';return}let r=await fetch('/api/access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:c.hidden?'login':'setup',password:p.value})});if(r.ok)location.reload();else m.textContent=(await r.json()).error||'Acceso rechazado'};</script>";
-        httpd_resp_set_type(req, "text/html; charset=utf-8");
-        return httpd_resp_send(req, login, sizeof(login) - 1);
-    }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, s_web_index_html, HTTPD_RESP_USE_STRLEN);
 }
@@ -1393,23 +1346,13 @@ static esp_err_t web_ota_script_handler(httpd_req_t *req)
 
 static esp_err_t web_get_config_handler(httpd_req_t *req)
 {
-    if (!gateway_panel_authorized(req)) return web_send_auth_error(req, "authentication_required", "Panel login required");
     cJSON *root = cJSON_CreateObject();
     json_add_config(root);
     return web_send_json(req, root);
 }
 
-static esp_err_t deny_write(httpd_req_t *req)
-{
-    httpd_resp_set_status(req, "401 Unauthorized");
-    httpd_resp_set_hdr(req, "Connection", "close");
-    httpd_resp_sendstr(req, "Panel login required");
-    return ESP_FAIL; // Discard the unread request body before accepting more requests.
-}
-
 static esp_err_t web_put_config_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1554,7 +1497,6 @@ static esp_err_t web_put_config_handler(httpd_req_t *req)
 
 static esp_err_t web_post_permit_join_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1647,7 +1589,6 @@ static bool web_get_body_string(cJSON *body, const char *key,
 
 static esp_err_t web_post_device_rename_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1677,7 +1618,6 @@ static esp_err_t web_post_device_rename_handler(httpd_req_t *req)
 
 static esp_err_t web_post_device_reinterview_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1705,7 +1645,6 @@ static esp_err_t web_post_device_reinterview_handler(httpd_req_t *req)
 
 static esp_err_t web_post_device_configure_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     cJSON *body = NULL;
     esp_err_t err = web_read_json_body(req, &body);
     if (err != ESP_OK) {
@@ -1759,7 +1698,6 @@ static void schedule_delayed_cb(esp_timer_cb_t cb, const char *name)
 
 static esp_err_t web_post_reboot_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     web_events_record_action("reboot", 0, "system");
     cJSON *root = cJSON_CreateObject();
@@ -1771,7 +1709,6 @@ static esp_err_t web_post_reboot_handler(httpd_req_t *req)
 
 static esp_err_t web_post_erase_device_cache_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     if (!gateway_confirms_action(req, "erase-device-cache")) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_set_hdr(req, "Connection", "close");
@@ -1788,7 +1725,6 @@ static esp_err_t web_post_erase_device_cache_handler(httpd_req_t *req)
 
 static esp_err_t web_post_zigbee_factory_reset_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     if (!gateway_confirms_action(req, "zigbee-factory-reset")) {
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_set_hdr(req, "Connection", "close");
@@ -1806,7 +1742,6 @@ static esp_err_t web_post_zigbee_factory_reset_handler(httpd_req_t *req)
 
 static esp_err_t web_post_close_ws_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     ws_client_session_snapshot_t sessions[WS_CLIENT_SESSION_MAX];
     size_t count = ws_client_session_collect(sessions, WS_CLIENT_SESSION_MAX);
     bool closed = false;
@@ -1833,7 +1768,6 @@ static esp_err_t web_post_close_ws_handler(httpd_req_t *req)
 
 static esp_err_t web_post_time_resync_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     web_events_record_action("time_resync", 0, "time");
     time_sync_restart();
@@ -1844,7 +1778,6 @@ static esp_err_t web_post_time_resync_handler(httpd_req_t *req)
 
 static esp_err_t web_post_configure_all_handler(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return deny_write(req);
     (void)req;
     char ids[MAX_DEVICES][20];
     size_t id_count = 0;
@@ -2241,7 +2174,6 @@ static void web_format_utc_offset(int32_t offset_s, char *buf, size_t len)
 
 static esp_err_t web_get_status_handler(httpd_req_t *req)
 {
-    if (!gateway_panel_authorized(req)) return web_send_auth_error(req, "authentication_required", "Panel login required");
     web_json_stream_t out;
     app_config_t cfg;
     const esp_app_desc_t *app = esp_app_get_description();
@@ -2571,18 +2503,6 @@ static esp_err_t start_server(void)
     if (err != ESP_OK) {
         return err;
     }
-
-    const httpd_uri_t access_uri = {
-        .uri = "/api/access",
-        .method = HTTP_GET,
-        .handler = web_access_handler,
-    };
-    err = httpd_register_uri_handler(s_server, &access_uri);
-    if (err != ESP_OK) return err;
-    httpd_uri_t access_post_uri = access_uri;
-    access_post_uri.method = HTTP_POST;
-    err = httpd_register_uri_handler(s_server, &access_post_uri);
-    if (err != ESP_OK) return err;
 
     const httpd_uri_t ota_script_uri = {
         .uri = "/ui/firmware.js",

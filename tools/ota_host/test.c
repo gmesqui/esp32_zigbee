@@ -1,8 +1,7 @@
 // Run the production HTTP handlers with the IDF mbedTLS library and a simulated inactive slot.
 #include "coordinator_ota.c"
-#include "fixture.h"
 
-static uint8_t input[8301], flash[sizeof(input)];
+static uint8_t input[8205], flash[sizeof(input)];
 static size_t flashed;
 static const esp_partition_t current = {"ota_0", 12000}, target = {"ota_1", 12000};
 static esp_app_desc_t app = {.version = "test", .project_name = "esp32_zigbee3"};
@@ -14,11 +13,7 @@ static void (*worker)(void *);
 static void *worker_arg;
 static httpd_req_t request(void)
 {
-    return (httpd_req_t){.panel_authorized = true,
-                         .requested_boot = "0101010101010101",
-                         .signature = release_sig,
-                         .proof = upload_sig,
-                         .digest = digest_b64,
+    return (httpd_req_t){.requested_boot = "0101010101010101",
                          .content_len = sizeof(input),
                          .available = sizeof(input)};
 }
@@ -199,26 +194,12 @@ int httpd_register_uri_handler(httpd_handle_t s, const httpd_uri_t *uri)
 int httpd_req_get_hdr_value_str(httpd_req_t *r, const char *key, char *out, size_t cap)
 {
     const char *v = NULL;
-    if (!strcmp(key, "X-Image-SHA256"))
-        v = r->digest;
-    if (!strcmp(key, "X-Upload-Signature"))
-        v = r->proof;
-    if (!strcmp(key, "X-Image-Signature"))
-        v = r->signature;
     if (!strcmp(key, "X-OTA-Boot-ID"))
         v = r->requested_boot;
     if (!v || strlen(v) >= cap)
         return ESP_FAIL;
     strcpy(out, v);
     return ESP_OK;
-}
-bool gateway_can_write(httpd_req_t *r)
-{
-    return gateway_panel_authorized(r);
-}
-bool gateway_panel_authorized(httpd_req_t *r)
-{
-    return r->panel_authorized;
 }
 int httpd_req_to_sockfd(httpd_req_t *r)
 {
@@ -286,7 +267,7 @@ static void check_info(bool busy)
     cJSON_Delete(j);
     assert(cli[HTTP_GET](&r) == 0);
     j = cJSON_Parse(r.reply);
-    assert(j && strlen(cJSON_GetObjectItem(j, "nonce")->valuestring) == 64);
+    assert(j && !cJSON_GetObjectItem(j, "nonce"));
     cJSON_Delete(j);
 }
 static void reject_in_worker(httpd_req_t *r, const char *status)
@@ -304,19 +285,11 @@ int main(int argc, char **argv)
     assert(coordinator_ota_register_panel(panel) == 0 && coordinator_ota_start_server() == 0);
     check_info(false);
     httpd_req_t r = request();
-    r.panel_authorized = false;
-    assert(panel[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "401 Unauthorized"));
-    r = request();
-    r.panel_authorized = false;
-    assert(panel[HTTP_POST](&r) == ESP_FAIL && !worker);
-    r = request();
     r.requested_boot = NULL;
     assert(panel[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "409 Conflict") && !worker);
     r.requested_boot = "deadbeefdeadbeef";
     assert(panel[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "409 Conflict") && !worker);
-    r = request();
-    r.proof = NULL;
-    assert(cli[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "403 Forbidden"));
+    assert(cli[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "409 Conflict"));
     assert(!transfer_in_progress() && !boot_selected && !started);
     for (start_failure = 1; start_failure <= 2; ++start_failure) {
         r = request();
@@ -334,12 +307,10 @@ int main(int argc, char **argv)
     r = request();
     reject_in_worker(&r, "409 Conflict");
     valid = true;
+    input[23] = 0;
     r = request();
-    r.signature = NULL;
-    reject_in_worker(&r, "403 Forbidden");
-    r = request();
-    r.signature = "?";
-    reject_in_worker(&r, "403 Forbidden");
+    reject_in_worker(&r, "400 Bad Request");
+    input[23] = 1;
     input[12] ^= 1;
     r = request();
     reject_in_worker(&r, "400 Bad Request");
@@ -351,11 +322,13 @@ int main(int argc, char **argv)
     assert(!aborted);
     input[sizeof(input) - 1] ^= 1;
     r = request();
-    reject_in_worker(&r, "403 Forbidden");
+    reject_in_worker(&r, "400 Bad Request");
     input[sizeof(input) - 1] ^= 1;
+    input[5000] ^= 1;
     r = request();
-    r.signature = other_sig;
-    reject_in_worker(&r, "403 Forbidden");
+    assert(cli[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "400 Bad Request"));
+    assert(!transfer_in_progress() && !boot_selected);
+    input[5000] ^= 1;
     r = request();
     r.available = 5000;
     reject_in_worker(&r, "400 Bad Request");
@@ -365,8 +338,6 @@ int main(int argc, char **argv)
     reject_in_worker(&r, "400 Bad Request");
     save_network = true;
     r = request();
-    r.proof = NULL;
-    r.digest = NULL; // Browser sends the release signature under its panel session.
     assert(panel[HTTP_POST](&r) == 0 && transfer_in_progress());
     check_info(true); // HTTP task remains available while its worker owns the transfer.
     httpd_req_t other = request();
@@ -377,7 +348,7 @@ int main(int argc, char **argv)
     send_failure = 0;
     assert(restarts == 1 && boot_selected && transfer_in_progress() &&
            !strcmp(r.reply, "Image verified. Rebooting."));
-    // Simulate the following boot. The dedicated CLI still requires both signatures.
+    // Simulate the following boot. The CLI accepts the same application without credentials.
     release_transfer();
     boot_selected = false;
     r = request();
@@ -385,7 +356,8 @@ int main(int argc, char **argv)
     release_transfer();
     boot_selected = false;
     r = request();
-    assert(cli[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "403 Forbidden") && !boot_selected);
-    puts("PASS: real ECDSA, complete image, token, legacy challenge, rollback prerequisite, "
+    r.requested_boot = NULL;
+    assert(cli[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "409 Conflict") && !boot_selected);
+    puts("PASS: embedded SHA-256, complete image, boot ID, rollback prerequisite, "
          "bounds, partial read, async status, mutual exclusion through restart");
 }

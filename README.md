@@ -19,7 +19,7 @@ Todo dispositivo con microcontrolador del proyecto debe admitir actualizaciones 
 
 ## Transporte WebSocket
 
-El [contrato del coordinador](docs/contrato-coordinador.md) describe la autorización del panel y de WebSocket, la identidad de cada canal, la confirmación física de órdenes y la recuperación tras perder eventos.
+El [contrato del coordinador](docs/contrato-coordinador.md) describe el acceso de desarrollo al panel y a WebSocket, la identidad de cada canal, la confirmación física de órdenes y la recuperación tras perder eventos.
 
 El transporte operativo para clientes externos es WebSocket sobre ESP-IDF:
 
@@ -380,7 +380,7 @@ idf.py build
 
 ## Actualizar por Ethernet
 
-En el coordinador C5 y C6, **Configuración → Actualizar firmware** permite subir una aplicación `.bin` prefirmada y su `.sig` por Ethernet desde el panel autenticado con contraseña. La firma de publicación y las comprobaciones de arranque siguen protegiendo la instalación. La migración inicial por USB, la herramienta de línea de comandos y las comprobaciones de red se describen en la [guía OTA](docs/ota-ethernet.md).
+En el coordinador C5 y C6, **Configuración → Actualizar firmware** permite subir directamente la aplicación `.bin` en la LAN de desarrollo. Desde `coord-20261216.1`, el panel, las API, WebSocket y OTA funcionan sin credenciales ni firma. El coordinador comprueba el SHA-256 integrado, el chip, el producto, la partición y el arranque. La migración inicial por USB, la herramienta de línea de comandos y las comprobaciones de red se describen en la [guía OTA](docs/ota-ethernet.md).
 
 ## Recuperación por USB en Windows
 

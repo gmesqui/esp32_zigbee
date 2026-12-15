@@ -75,7 +75,7 @@ Configuración equivalente por partes:
 
 ### Control de actuadores
 
-El plugin se conecta al WebSocket sin contraseña ni token. El control de acceso se aplica al panel web del coordinador; la comunicación interna con Homebridge permanece sin credenciales. El cambio de estado en Casa termina cuando el coordinador observa el valor en el endpoint correspondiente. Una instalación con firmware anterior puede requerir actualizar el coordinador para confirmar escrituras.
+El plugin se conecta al WebSocket sin contraseña ni token. El panel del coordinador de desarrollo también permite el acceso directo desde la LAN. El cambio de estado en Casa termina cuando el coordinador observa el valor en el endpoint correspondiente. Una instalación con firmware anterior puede requerir actualizar el coordinador para confirmar escrituras.
 
 ## Cómo modela accesorios
 
