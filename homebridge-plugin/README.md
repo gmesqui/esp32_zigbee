@@ -75,7 +75,7 @@ Configuración equivalente por partes:
 
 ### Control de actuadores
 
-El ejemplo anterior permite observar el inventario y los sensores. Para escribir, añade `writeToken` en la configuración privada del plugin. Obtén sus 64 caracteres desde la consola física del coordinador con la tecla `k`. El plugin usa ese valor en la cabecera de apertura del WebSocket. El cambio de estado en Casa termina cuando el coordinador observa el valor en el endpoint correspondiente. Una instalación con firmware anterior necesita actualizar el coordinador para confirmar escrituras. La telemetría sigue disponible durante la migración.
+El plugin se conecta al WebSocket sin contraseña ni token. El control de acceso se aplica al panel web del coordinador; la comunicación interna con Homebridge permanece sin credenciales. El cambio de estado en Casa termina cuando el coordinador observa el valor en el endpoint correspondiente. Una instalación con firmware anterior puede requerir actualizar el coordinador para confirmar escrituras.
 
 ## Cómo modela accesorios
 

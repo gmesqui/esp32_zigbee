@@ -54,7 +54,6 @@ export interface GatewayClientOptions {
   url: string;
   pingIntervalMs: number;
   reconnectDelayMs: number;
-  writeToken?: string;
   commandTimeoutMs: number;
 }
 
@@ -170,7 +169,6 @@ export class GatewayClient extends EventEmitter {
     const socket = new WebSocket(target.connectionUrl, {
       headers: {
         ...(target.hostHeader ? { Host: target.hostHeader } : {}),
-        ...(this.options.writeToken ? { Authorization: `Bearer ${this.options.writeToken}` } : {}),
       },
     });
     this.socket = socket;

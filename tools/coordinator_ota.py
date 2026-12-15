@@ -5,6 +5,8 @@ import base64
 import hashlib
 import http.client
 import json
+import getpass
+import os
 import struct
 import sys
 import time
@@ -19,6 +21,12 @@ KEY = Path.home() / ".config/esp32-zigbee-ota/signing.pem"
 PRODUCT = "esp32_zigbee3"
 CHIPS = {0x17: "esp32c5", 0x0D: "esp32c6"}
 SLOT_SIZE = 0x1E0000
+
+
+class HTTPStatusError(ValueError):
+    def __init__(self, method, route, status, body):
+        super().__init__(f"{method} {route}: HTTP {status} {body[:150]!r}")
+        self.status = status
 
 
 def image_info(data):
@@ -46,7 +54,7 @@ def request(host, port, method, route, data=None, headers=None):
         response = conn.getresponse()
         body = response.read()
         if response.status != 200:
-            raise ValueError(f"{method} {route}: HTTP {response.status} {body[:150]!r}")
+            raise HTTPStatusError(method, route, response.status, body)
         return body
     finally:
         conn.close()
@@ -56,8 +64,24 @@ def info(host):
     return json.loads(request(host, 8082, "GET", "/ota"))
 
 
-def network(host):
-    obj = json.loads(request(host, 8080, "GET", "/api/status"))
+def panel_login(host, password):
+    body = json.dumps({"mode": "login", "password": password}).encode()
+    conn = http.client.HTTPConnection(host, 8080, timeout=10)
+    try:
+        conn.request("POST", "/api/access", body=body,
+                     headers={"Content-Type": "application/json"})
+        response = conn.getresponse()
+        response_body = response.read()
+        cookie = response.getheader("Set-Cookie")
+        if response.status != 200 or not cookie:
+            raise HTTPStatusError("POST", "/api/access", response.status, response_body)
+        return cookie.split(";", 1)[0]
+    finally:
+        conn.close()
+
+
+def network(host, cookie):
+    obj = json.loads(request(host, 8080, "GET", "/api/status", headers={"Cookie": cookie}))
     zb = obj["zigbee"]
     if not zb["ready"] or not all(k in zb for k in ("pan_id", "ext_pan_id", "coordinator_ieee", "channel")):
         raise ValueError("La identidad Zigbee aún no está disponible.")
@@ -72,7 +96,9 @@ def install(host, data, signature, key):
     before = info(host)
     if before["chip"] != chip or before["product"] != PRODUCT or not before["confirmed"]:
         raise ValueError("El coordinador no está confirmado o no corresponde a la imagen.")
-    original, devices = network(host)
+    password = os.environ.get("ESP32_ZIGBEE_PANEL_PASSWORD") or getpass.getpass("Contraseña del panel Zigbee: ")
+    cookie = panel_login(host, password)
+    original, devices = network(host, cookie)
     digest = hashlib.sha256(data).digest()
     nonce = bytes.fromhex(before["nonce"])
     if len(nonce) != 32:
@@ -114,7 +140,13 @@ def install(host, data, signature, key):
             last = f"{live['slot']}, ELF {live['elf_sha256']}, confirmada={live['confirmed']}"
             if live["slot"] != expected_slot or live["elf_sha256"] != elf or not live["confirmed"]:
                 continue
-            restored, current = network(host)
+            try:
+                restored, current = network(host, cookie)
+            except HTTPStatusError as exc:
+                if exc.status != 401:
+                    raise
+                cookie = panel_login(host, password)
+                restored, current = network(host, cookie)
             if any(restored[k] != original[k] for k in ("ext_pan_id", "pan_id", "coordinator_ieee", "channel")):
                 raise RuntimeError("La identidad de la red Zigbee ha cambiado.")
             if not devices.issubset(current):

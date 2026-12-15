@@ -47,7 +47,6 @@ export class Esp32ZigbeePlatform implements DynamicPlatformPlugin {
     const url = buildWebSocketUrl(config);
     this.client = new GatewayClient(this.log, {
       url,
-      writeToken: config.writeToken,
       pingIntervalMs: Math.max(5, config.pingIntervalSeconds ?? 25) * 1000,
       reconnectDelayMs: Math.max(2, config.reconnectDelaySeconds ?? 5) * 1000,
       commandTimeoutMs: Math.max(3, config.commandTimeoutSeconds ?? 10) * 1000,

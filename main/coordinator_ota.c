@@ -195,6 +195,7 @@ static esp_err_t cli_info(httpd_req_t *req)
 
 static esp_err_t panel_info(httpd_req_t *req)
 {
+    if (!gateway_panel_authorized(req)) return reject(req, "401 Unauthorized", "Panel login required");
     return send_info(req, false);
 }
 
@@ -359,7 +360,7 @@ static void panel_worker(void *arg)
 
 static esp_err_t panel_upload(httpd_req_t *req)
 {
-    if (!gateway_can_write(req)) return reject(req, "401 Unauthorized", "Operator token required");
+    if (!gateway_can_write(req)) return reject(req, "401 Unauthorized", "Panel login required");
     // A browser may retry a POST on a fresh connection after the ESP restarts.
     char requested_boot[sizeof(boot_id)];
     if (httpd_req_get_hdr_value_str(req, "X-OTA-Boot-ID", requested_boot, sizeof(requested_boot)) != ESP_OK ||

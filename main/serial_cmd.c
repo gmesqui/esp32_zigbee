@@ -1,5 +1,4 @@
 #include "serial_cmd.h"
-#include "gateway_access.h"
 #include "app_config.h"
 #include "device_manager.h"
 #include "device_interview.h"
@@ -421,7 +420,6 @@ static void cmd_help(void)
         "  j - Toggle permit join\n"
         "  r - Re-interview device\n"
         "  e - Erase NVS device cache\n"
-        "  k - Show operator token (physical console only)\n"
         "  ? - This help\n",
         prefix);
 }
@@ -443,18 +441,6 @@ static void serial_cmd_task(void *arg)
         if (n <= 0) continue;
 
         switch ((char)c) {
-            case 'k': {
-                const char *token = gateway_physical_token();
-                // Bypass the console log multiplexer: the credential is local only.
-                char line[96];
-                int len = snprintf(line, sizeof(line), "\r\nOperator token: %s\r\n", token);
-#if defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
-                uart_write_bytes(CONFIG_ESP_CONSOLE_UART_NUM, line, len);
-#else
-                usb_serial_jtag_write_bytes(line, len, pdMS_TO_TICKS(500));
-#endif
-                break;
-            }
             case '1': cmd_device_list(); break;
             case '2': cmd_network_stats(); break;
             case '3': cmd_task_list(); break;

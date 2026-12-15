@@ -380,7 +380,7 @@ idf.py build
 
 ## Actualizar por Ethernet
 
-En el coordinador C5 y C6, **Configuración → Actualizar firmware** permite subir una aplicación `.bin` prefirmada y su `.sig` por Ethernet con el token de operador. El panel verifica el arranque en la nueva partición. La migración inicial por USB, la herramienta de línea de comandos y las comprobaciones de red se describen en la [guía OTA](docs/ota-ethernet.md).
+En el coordinador C5 y C6, **Configuración → Actualizar firmware** permite subir una aplicación `.bin` prefirmada y su `.sig` por Ethernet desde el panel autenticado con contraseña. La firma de publicación y las comprobaciones de arranque siguen protegiendo la instalación. La migración inicial por USB, la herramienta de línea de comandos y las comprobaciones de red se describen en la [guía OTA](docs/ota-ethernet.md).
 
 ## Recuperación por USB en Windows
 

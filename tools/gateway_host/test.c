@@ -26,8 +26,10 @@ static StoredBlob *lookup(const char *key)
     }
     return empty;
 }
+static int nvs_open_error;
 int nvs_open(const char *s, int mode, nvs_handle_t *h)
 {
+    if (nvs_open_error) return nvs_open_error;
     *h = 1;
     return 0;
 }
@@ -72,9 +74,20 @@ void esp_fill_random(void *out, size_t n)
 {
     memset(out, 0xa7, n);
 }
+int mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_type_t type, const unsigned char *password, size_t plen,
+                                  const unsigned char *salt, size_t slen, unsigned int iterations,
+                                  uint32_t length, unsigned char *out)
+{
+    assert(type == MBEDTLS_MD_SHA256 && plen && slen);
+    for (uint32_t i = 0; i < length; ++i)
+        out[i] = password[i % plen] ^ salt[i % slen] ^ (unsigned char)(iterations + i);
+    return 0;
+}
 static const char *header(httpd_req_t *r, const char *name)
 {
-    return strcmp(name, "X-Confirm-Action") == 0 ? r->confirmation : r->auth;
+    if (!strcmp(name, "X-Confirm-Action")) return r->confirmation;
+    if (!strcmp(name, "Cookie")) return r->cookie;
+    return r->auth;
 }
 size_t httpd_req_get_hdr_value_len(httpd_req_t *r, const char *name)
 {
@@ -85,6 +98,12 @@ int httpd_req_get_hdr_value_str(httpd_req_t *r, const char *name, char *b, size_
 {
     const char *value = header(r, name);
     return value && snprintf(b, n, "%s", value) < (int)n ? 0 : 1;
+}
+int httpd_resp_set_hdr(httpd_req_t *r, const char *name, const char *value)
+{
+    assert(!strcmp(name, "Set-Cookie"));
+    r->set_cookie = value;
+    return 0;
 }
 const esp_app_desc_t *esp_app_get_description(void)
 {
@@ -230,7 +249,7 @@ static bool capture(const char *payload, void *ctx)
     if (!strcmp(type, "authorize_result")) {
         assert(cJSON_GetObjectItem(j, "reply_to")->valueint == 8);
         last_allowed = cJSON_IsTrue(cJSON_GetObjectItem(d, "authorized"));
-        assert(!strstr(payload, gateway_physical_token()));
+        assert(!strstr(payload, "operator"));
     }
     if (!strcmp(type, "error"))
         denied = !strcmp(cJSON_GetObjectItem(d, "code")->valuestring, "unauthorized");
@@ -316,39 +335,30 @@ static void access_control(void)
     gateway_access_init();
     httpd_req_t req = {0};
     assert(!gateway_can_write(&req));
-    char auth[72];
-    snprintf(auth, sizeof(auth), "Bearer %s", gateway_physical_token());
-    req.auth = auth;
+    gateway_session_start(&req);
+    req.cookie = req.set_cookie;
     assert(gateway_can_write(&req));
     assert(!gateway_confirms_action(&req, "zigbee-factory-reset"));
     req.confirmation = "erase-device-cache";
     assert(!gateway_confirms_action(&req, "zigbee-factory-reset"));
     req.confirmation = "zigbee-factory-reset";
     assert(gateway_confirms_action(&req, "zigbee-factory-reset"));
-    auth[8] ^= 1;
+    gateway_session_end(&req);
+    req.cookie = "zigbee_session=; Path=/";
     assert(!gateway_can_write(&req));
     const char *cmd =
         "{\"type\":\"cmd\",\"msg_id\":9,\"data\":{\"device_id\":\"0x0000000000000016/ep/"
         "4\",\"cluster\":\"onoff\",\"command\":\"set\",\"params\":{\"state\":true}}}";
     ws_client_session_init();
-    assert(ws_client_session_open(NULL, 2, false));
+    assert(ws_client_session_open(NULL, 2, true));
     ws_client_session_snapshot_t session;
     assert(ws_client_session_get(2, &session));
     ws_protocol_receive(cmd, capture, NULL, &session);
-    assert(denied && !dispatches);
-    char request[196];
-    snprintf(request, sizeof(request),
-             "{\"type\":\"authorize\",\"msg_id\":8,\"data\":{\"token\":\"%s\"}}",
-             gateway_physical_token());
-    ws_protocol_receive(request, capture, NULL, &session);
+    assert(!denied && !dispatches);
+    ws_protocol_receive("{\"type\":\"authorize\",\"msg_id\":8,\"data\":{}}", capture, NULL, &session);
     assert(last_allowed && ws_client_session_get(2, &session) && session.may_write);
-    ws_protocol_receive("{\"type\":\"authorize\",\"msg_id\":8,\"data\":{}}", capture, NULL,
-                        &session);
-    assert(last_allowed);
     ws_protocol_receive("{\"type\":\"authorize\",\"msg_id\":8,\"data\":{\"token\":\"incorrect\"}}",
                         capture, NULL, &session);
-    assert(!last_allowed && ws_client_session_get(2, &session) && !session.may_write);
-    ws_protocol_receive(request, capture, NULL, &session);
     assert(last_allowed && ws_client_session_get(2, &session) && session.may_write);
     ws_protocol_receive(cmd, capture, NULL, &session);
     assert(scheduled == 2 && !dispatches);
@@ -373,6 +383,25 @@ static void access_control(void)
 }
 int main(void)
 {
+    httpd_req_t login = {0};
+    nvs_open_error = 2;
+    gateway_access_init();
+    assert(!gateway_password_configured() && !gateway_password_setup_allowed());
+    assert(!gateway_password_set("correct-horse-battery"));
+    nvs_open_error = 0;
+    gateway_access_init();
+    assert(!gateway_password_configured() && gateway_password_setup_allowed());
+    assert(gateway_password_set("correct-horse-battery"));
+    assert(gateway_password_configured() && !gateway_password_setup_allowed());
+    assert(gateway_password_matches("correct-horse-battery"));
+    assert(!gateway_password_matches("wrong-password"));
+    assert(!gateway_password_set("replacement-password"));
+    gateway_session_start(&login);
+    login.cookie = login.set_cookie;
+    assert(gateway_panel_authorized(&login));
+    gateway_session_end(&login);
+    login.cookie = "zigbee_session=; Path=/";
+    assert(!gateway_panel_authorized(&login));
     cache_reboot();
     observed_write();
     streams();

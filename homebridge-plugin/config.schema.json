@@ -17,12 +17,6 @@
         "type": "string",
         "placeholder": "ws://esp32-zigbee.local:8080/ws"
       },
-      "writeToken": {
-        "title": "Token para controlar actuadores",
-        "type": "string",
-        "format": "password",
-        "pattern": "^[0-9a-f]{64}$"
-      },
       "host": {
         "title": "Nombre mDNS",
         "type": "string",

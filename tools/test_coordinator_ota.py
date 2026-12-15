@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -21,6 +22,39 @@ from gen_esp32part import PartitionTable
 
 
 class BuildChecks(unittest.TestCase):
+    def test_panel_login_cookie_is_used_for_inventory_status(self):
+        checker = self
+        status = {"zigbee":{"ready":True,"pan_id":3,"ext_pan_id":"ab",
+                            "coordinator_ieee":"cd","channel":14},
+                  "devices":[{"ieee":"0011223344556677"}],"device_count":1}
+        connections = []
+
+        class Connection:
+            def __init__(self, host, port, timeout):
+                checker.assertEqual((host, port, timeout), ("gateway", 8080, 10))
+                connections.append(self)
+            def request(self, method, route, body=None, headers=None):
+                self.method, self.route, self.body, self.headers = method, route, body, headers or {}
+            def getresponse(self):
+                self.status = 200
+                self.cookie = "zigbee_session=panel-session; Path=/; HttpOnly; SameSite=Strict"
+                return self
+            def getheader(self, name):
+                return self.cookie if name == "Set-Cookie" else None
+            def read(self):
+                if self.route == "/api/access": return b'{"ok":true}'
+                return json.dumps(status).encode()
+            def close(self): pass
+
+        with patch.object(ota.http.client, "HTTPConnection", Connection):
+            cookie = ota.panel_login("gateway", "panel-password")
+            zb, devices = ota.network("gateway", cookie)
+        self.assertEqual(json.loads(connections[0].body),
+                         {"mode":"login","password":"panel-password"})
+        self.assertEqual(connections[0].headers["Content-Type"], "application/json")
+        self.assertEqual(connections[1].headers["Cookie"], "zigbee_session=panel-session")
+        self.assertEqual((zb["pan_id"], devices), (3, {"0011223344556677"}))
+
     def test_builds_and_migration(self):
         for name in ("esp32c5", "esp32c6"):
             with self.subTest(chip=name), tempfile.TemporaryDirectory() as tmp:
@@ -103,11 +137,14 @@ class BuildChecks(unittest.TestCase):
 
         for devices in ({"one"}, set()):
             with patch.object(ota, "info", side_effect=(before, after)), \
+                 patch.object(ota, "panel_login", return_value="zigbee_session=session") as login, \
                  patch.object(ota, "network", side_effect=((network, {"one"}), (network, devices))), \
+                 patch.object(ota.getpass, "getpass", return_value="panel-password"), \
                  patch.object(ota.http.client, "HTTPConnection", Connection), \
                  patch.object(ota.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
                 if devices:
                     ota.install("gateway", app, sig, key)
+                    login.assert_called_once_with("gateway", "panel-password")
                 else:
                     with self.assertRaisesRegex(RuntimeError, "Faltan dispositivos"):
                         ota.install("gateway", app, sig, key)

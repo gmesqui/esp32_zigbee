@@ -14,7 +14,7 @@ MAIN = ROOT / "main"
 TEST = ROOT / "tools/gateway_host"
 FILES = ["gateway_access", "command_watch", "client_actions", "device_endpoint", "device_manager",
          "nvs_cache", "ws_model", "ws_protocol", "ws_client_session"]
-SHIMS = ["button_handler.h","device_interview.h","zcl/esp_zigbee_zcl_on_off.h","esp_app_desc.h", "esp_random.h", "esp_log.h", "nvs.h", "nvs_flash.h", "esp_timer.h",
+SHIMS = ["button_handler.h","device_interview.h","zcl/esp_zigbee_zcl_on_off.h","esp_app_desc.h", "esp_random.h", "esp_log.h", "mbedtls/md.h", "mbedtls/pkcs5.h", "nvs.h", "nvs_flash.h", "esp_timer.h",
          "freertos/FreeRTOS.h", "freertos/semphr.h", "freertos/event_groups.h",
          "esp_zigbee_core.h", "zcl/esp_zigbee_zcl_command.h", "report_config.h",
          "esp_http_server.h", "utils.h", "zcl_handler.h"]

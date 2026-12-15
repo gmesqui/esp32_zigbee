@@ -64,15 +64,15 @@ async function closeGateway(server) {
   await new Promise(resolve => server.close(resolve));
 }
 
-test('el token de control se envía al abrir el WS y las lecturas funcionan sin token', async t => {
+test('Homebridge conecta al WS sin credenciales', async t => {
   const {server,url} = await createGateway();
-  const client = new GatewayClient(logger(), {url,writeToken:'a'.repeat(64),pingIntervalMs:60000,
+  const client = new GatewayClient(logger(), {url,pingIntervalMs:60000,
     reconnectDelayMs:25,commandTimeoutMs:100});
   t.after(async () => {client.stop(); await closeGateway(server);});
   const opening = once(server,'connection');
   client.start();
   const [, request] = await opening;
-  assert.equal(request.headers.authorization,'Bearer ' + 'a'.repeat(64));
+  assert.equal(request.headers.authorization,undefined);
 });
 
 test('reconstruye un inventario fragmentado una sola vez', { timeout: 2_000 }, async t => {

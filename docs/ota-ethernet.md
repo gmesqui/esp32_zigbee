@@ -5,7 +5,7 @@ El panel del coordinador C5 y C6 permite instalar firmware firmado por Ethernet 
 ## Instalar un binario prefirmado desde el panel
 
 1. Abre el panel en la LAN de confianza y entra en **Configuración → Actualizar firmware**. Comprueba el chip y la versión en ejecución.
-2. Selecciona la aplicación `esp32_zigbee3.bin` de ese chip y su archivo `esp32_zigbee3.bin.sig`. Pulsa **Instalar y reiniciar** e introduce el token de operador si se solicita. El navegador solo necesita esos dos archivos y la credencial de operador. El equipo de publicación conserva la clave privada.
+2. Selecciona la aplicación `esp32_zigbee3.bin` de ese chip y su archivo `esp32_zigbee3.bin.sig`. Pulsa **Instalar y reiniciar**. La sesión con contraseña del panel autoriza la carga; el coordinador valida la firma ECDSA del archivo. El equipo de publicación conserva la clave privada.
 3. Espera el mensaje **Actualización confirmada**. El progreso al 100 % indica que se enviaron los bytes. Después, el panel comprueba un identificador de arranque nuevo, la partición esperada, la versión, la huella completa del ELF y la confirmación del coordinador. Si la conexión se interrumpe, usa **Comprobar estado** para consultar el resultado antes de iniciar otra carga.
 4. Comprueba que se mantienen el canal, el PAN y los IEEE. Un informe o una lectura nueva de un dispositivo conocido acredita comunicación por radio después de la actualización.
 
@@ -44,7 +44,7 @@ python tools/coordinator_ota.py sign "$build/esp32_zigbee3.bin"
 python tools/coordinator_ota.py upload "$host" "$build/esp32_zigbee3.bin"
 ```
 
-Guarda una copia privada de la clave de firma local `~/.config/esp32-zigbee-ota/signing.pem`. Su clave pública está incluida en `main/ota_public.pem`; la herramienta verifica la correspondencia antes de firmar. Para usar la misma clave desde otro equipo, indica su ruta mediante `--key`. El servicio utiliza HTTP en la LAN. La imagen es visible en tránsito. La placa verifica una firma ECDSA P-256 de la imagen y una segunda firma sobre el desafío de un solo uso y el resumen SHA-256. La clave privada permanece en el equipo de administración.
+La orden `upload` pide la contraseña del panel para consultar el inventario Zigbee y vuelve a iniciar sesión si el coordinador reinicia durante la comprobación. Puedes proporcionar la contraseña mediante `ESP32_ZIGBEE_PANEL_PASSWORD` para una ejecución automatizada. `status` y `sign` no requieren esa contraseña. Guarda una copia privada de la clave de firma local `~/.config/esp32-zigbee-ota/signing.pem`. Su clave pública está incluida en `main/ota_public.pem`; la herramienta verifica la correspondencia antes de firmar. Para usar la misma clave desde otro equipo, indica su ruta mediante `--key`. El servicio utiliza HTTP en la LAN. La imagen es visible en tránsito. La placa verifica una firma ECDSA P-256 de la imagen y una segunda firma sobre el desafío de un solo uso y el resumen SHA-256. La clave privada permanece en el equipo de administración.
 
 La herramienta espera la partición nueva, el SHA-256 del ELF exacto y la confirmación de arranque. Comprueba el mismo coordinador, canal, PAN y dispositivos previos. El firmware confirma tras recuperar la red Zigbee original y levantar los servicios Ethernet. Si esa prueba falla o caduca a los 120 segundos vuelve a la versión anterior. Si se corta la transferencia antes de seleccionar la imagen, sigue arrancando la versión actual. Tras un resultado incierto, consulta el estado y la partición antes de reintentar.
 

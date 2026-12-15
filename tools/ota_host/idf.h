@@ -64,7 +64,8 @@ typedef struct {
     uint8_t pad2[64], app_elf_sha256[32], tail[80];
 } esp_app_desc_t;
 typedef struct {
-    const char *bearer, *signature, *digest, *proof, *requested_boot;
+    const char *signature, *digest, *proof, *requested_boot;
+    bool panel_authorized;
     size_t content_len, offset, available;
     char status[40], reply[512];
 } httpd_req_t;
@@ -119,6 +120,7 @@ int httpd_stop(httpd_handle_t);
 int httpd_register_uri_handler(httpd_handle_t, const httpd_uri_t *);
 int httpd_req_get_hdr_value_str(httpd_req_t *, const char *, char *, size_t);
 bool gateway_can_write(httpd_req_t *);
+bool gateway_panel_authorized(httpd_req_t *);
 int httpd_req_to_sockfd(httpd_req_t *);
 int httpd_req_recv(httpd_req_t *, char *, size_t);
 int httpd_resp_sendstr(httpd_req_t *, const char *);

@@ -14,7 +14,7 @@ static void (*worker)(void *);
 static void *worker_arg;
 static httpd_req_t request(void)
 {
-    return (httpd_req_t){.bearer = "test-operator",
+    return (httpd_req_t){.panel_authorized = true,
                          .requested_boot = "0101010101010101",
                          .signature = release_sig,
                          .proof = upload_sig,
@@ -214,7 +214,11 @@ int httpd_req_get_hdr_value_str(httpd_req_t *r, const char *key, char *out, size
 }
 bool gateway_can_write(httpd_req_t *r)
 {
-    return r->bearer && !strcmp(r->bearer, "test-operator");
+    return gateway_panel_authorized(r);
+}
+bool gateway_panel_authorized(httpd_req_t *r)
+{
+    return r->panel_authorized;
 }
 int httpd_req_to_sockfd(httpd_req_t *r)
 {
@@ -300,10 +304,10 @@ int main(int argc, char **argv)
     assert(coordinator_ota_register_panel(panel) == 0 && coordinator_ota_start_server() == 0);
     check_info(false);
     httpd_req_t r = request();
-    r.bearer = NULL;
+    r.panel_authorized = false;
     assert(panel[HTTP_POST](&r) == ESP_FAIL && !strcmp(r.status, "401 Unauthorized"));
     r = request();
-    r.bearer = "incorrect";
+    r.panel_authorized = false;
     assert(panel[HTTP_POST](&r) == ESP_FAIL && !worker);
     r = request();
     r.requested_boot = NULL;
@@ -362,7 +366,7 @@ int main(int argc, char **argv)
     save_network = true;
     r = request();
     r.proof = NULL;
-    r.digest = NULL; // Browser sends only release signature and token.
+    r.digest = NULL; // Browser sends the release signature under its panel session.
     assert(panel[HTTP_POST](&r) == 0 && transfer_in_progress());
     check_info(true); // HTTP task remains available while its worker owns the transfer.
     httpd_req_t other = request();

@@ -1,5 +1,4 @@
 #include "device_endpoint.h"
-#include "gateway_access.h"
 #include "esp_app_desc.h"
 #include "ws_protocol.h"
 
@@ -216,7 +215,7 @@ bool ws_protocol_send_hello_ack(ws_protocol_send_fn_t send_fn, void *ctx, uint32
     ws_json_append(&p, end,
                    ",\"gateway_id\":\"esp32-zigbee\",\"session_id\":\"%08lX\","
                    "\"features\":[\"inventory_stream\",\"state_stream\",\"commands\",\"ack\","
-                   "\"observed_commands\",\"endpoint_ids\",\"operator_token\",\"ws_authorize\"]}}",
+                   "\"observed_commands\",\"endpoint_ids\"]}}",
                    (unsigned long)session_id);
     return send_text(send_fn, ctx, buf);
 }
@@ -550,13 +549,7 @@ void ws_protocol_receive(const char *payload, ws_protocol_send_fn_t send_fn, voi
     }
 
     if (strcmp(msg.type,"authorize") == 0) {
-        const cJSON *credential = cJSON_GetObjectItemCaseSensitive(msg.data, "token");
         bool allowed = session && session->may_write;
-        if (credential) {
-            allowed = cJSON_IsString(credential) && gateway_token_matches(credential->valuestring);
-            if (!session || !ws_client_session_set_access(session->sockfd,session->session_id,allowed))
-                allowed = false;
-        }
         char reply[192] = {0};
         char *p=reply, *end=reply+sizeof(reply);
         append_envelope_start(&p,end,"authorize_result",next_msg_id(),msg.msg_id);
@@ -589,7 +582,7 @@ void ws_protocol_receive(const char *payload, ws_protocol_send_fn_t send_fn, voi
         bool write = !cJSON_IsString(command) || strcmp(command->valuestring, "get") != 0;
         if (write && (!session || !session->may_write)) {
             ws_protocol_send_error(send_fn, ctx, msg.msg_id, "unauthorized",
-                                   "Operator token required");
+                                   "WebSocket session is read-only");
             cJSON_Delete(root);
             return;
         }

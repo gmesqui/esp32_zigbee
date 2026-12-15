@@ -12,6 +12,7 @@
 #define COORD_ENDPOINT 1
 #define ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT 1
 #define ESP_LOGE(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
 #define ZB_LOG(...) ((void)0)
 typedef int nvs_handle_t, esp_err_t, portMUX_TYPE;
 typedef void *SemaphoreHandle_t;
@@ -19,6 +20,8 @@ typedef void *EventGroupHandle_t, *httpd_handle_t;
 typedef struct {
     const char *auth;
     const char *confirmation;
+    const char *cookie;
+    const char *set_cookie;
 } httpd_req_t;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(p) ((void)(p))
@@ -44,9 +47,14 @@ int nvs_erase_key(int, const char *);
 int nvs_erase_all(int);
 void nvs_close(int);
 int nvs_commit(int);
+typedef int mbedtls_md_type_t;
+#define MBEDTLS_MD_SHA256 6
+int mbedtls_pkcs5_pbkdf2_hmac_ext(mbedtls_md_type_t, const unsigned char *, size_t,
+                                 const unsigned char *, size_t, unsigned int, uint32_t, unsigned char *);
 void esp_fill_random(void *, size_t);
 size_t httpd_req_get_hdr_value_len(httpd_req_t *, const char *);
 int httpd_req_get_hdr_value_str(httpd_req_t *, const char *, char *, size_t);
+int httpd_resp_set_hdr(httpd_req_t *, const char *, const char *);
 typedef struct {
     char version[32];
 } esp_app_desc_t;

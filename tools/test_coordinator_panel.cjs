@@ -4,42 +4,28 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../main/ws_transport.c'), 'utf8');
-const panel = source.split('\n').filter(line => /^"(let operatorKey|async function (getOperatorKey|j)\()/.test(line))
+const access = fs.readFileSync(path.join(__dirname, '../main/gateway_access.c'), 'utf8');
+const panel = source.split('\n').filter(line => /^"async function j\(/.test(line))
   .map(line => JSON.parse(line)).join('\n');
 
-test('el panel solo solicita credencial al escribir y caduca una credencial rechazada', async () => {
-  const submitted = ['a'.repeat(64), 'b'.repeat(64)];
-  let dialogCount = 0;
-  let nextStatus = 200;
+test('el panel usa la sesión de cookie del mismo origen y no añade credenciales Bearer', async () => {
   const calls = [];
-  const ctx = vm.createContext({
-    document: {
-      body: {append() {}},
-      createElement() {
-        const value = submitted[dialogCount++];
-        return {returnValue:'ok',showModal(){},remove(){},querySelector(){return {value};},
-          addEventListener(event, callback){callback();}};
-      },
-    },
-    fetch: async (url,opt) => {
-      calls.push({url,opt});
-      return {ok:nextStatus===200,status:nextStatus,json:async()=>({}),text:async()=> 'unauthorized'};
-    },
-  });
+  const ctx = vm.createContext({fetch: async (url,opt) => {
+    calls.push({url,opt});
+    return {ok:true,status:200,json:async()=>({}),text:async()=> ''};
+  }});
   const request = vm.runInContext(panel+'\nj',ctx);
   await request('/api/status');
-  assert.equal(dialogCount,0);
-  await request('/api/actions/reboot',{method:'POST'});
-  assert.equal(calls.at(-1).opt.headers.Authorization,'Bearer '+submitted[0]);
-  nextStatus=401;
-  await assert.rejects(request('/api/config',{method:'PUT'}));
-  nextStatus=200;
   await request('/api/config',{method:'PUT',headers:{'Content-Type':'application/json'}});
-  assert.equal(calls.at(-1).opt.headers.Authorization,'Bearer '+submitted[1]);
-  assert.equal(calls.at(-1).opt.headers['Content-Type'],'application/json');
-  assert.match(panel,/type="password"/);
+  assert.equal(calls[0].opt.method,undefined);
+  assert.equal(calls[1].opt.method,'PUT');
+  assert.equal(calls[1].opt.headers.Authorization,undefined);
+  assert.match(source,/gateway_password_setup_allowed\(\)/);
+  assert.match(source,/mode:c\.hidden\?'login':'setup'/);
+  assert.match(source,/gateway_session_start\(req\)/);
+  assert.match(access,/SESSION_COOKIE "zigbee_session="/);
 });
-test('todas las rutas de escritura comprueban el token antes de mutar', () => {
+test('todas las rutas de escritura exigen una sesión antes de mutar', () => {
   const routes = [...source.matchAll(/httpd_uri_t\s+\w+\s*=\s*\{([^}]+)\}/g)]
     .map(match=>match[1]).filter(route=>/\.method\s*=\s*HTTP_(POST|PUT|DELETE|PATCH)/.test(route));
   assert.ok(routes.length>=11);

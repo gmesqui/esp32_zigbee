@@ -1,5 +1,4 @@
-// Loaded by the coordinator's configuration panel. Only public image metadata
-// is kept across a reload; the operator key belongs to the panel's session.
+// Loaded by the password protected coordinator panel.
 (() => {
     if (location.pathname !== '/config') return;
 
@@ -40,6 +39,10 @@
         const timer = setTimeout(() => aborter.abort(), 4500);
         try {
             const response = await fetch('/api/ota', {cache: 'no-store', signal: aborter.signal});
+            if (response.status === 401) {
+                location.assign('/config');
+                throw Error('La sesión del panel ha caducado. Inicia sesión para continuar la comprobación.');
+            }
             if (!response.ok) throw Error();
             const data = await response.json();
             if (data.product !== 'esp32_zigbee3' || !Object.hasOwn(chips, data.chip) ||
@@ -82,13 +85,12 @@
         return btoa(String.fromCharCode(...bytes));
     }
 
-    function upload(file, releaseSignature, token, bootId) {
+    function upload(file, releaseSignature, bootId) {
         return new Promise(resolve => {
             const request = new XMLHttpRequest();
             request.open('POST', '/api/ota');
             request.timeout = 210000;
             request.setRequestHeader('Content-Type', 'application/octet-stream');
-            request.setRequestHeader('Authorization', 'Bearer ' + token);
             request.setRequestHeader('X-Image-Signature', releaseSignature);
             request.setRequestHeader('X-OTA-Boot-ID', bootId);
             request.upload.onprogress = event => {
@@ -158,10 +160,8 @@
         run(async () => {
             const file = binary.files[0];
             const signed = await readSignature(signature.files[0]);
-            // Validate the selection before requesting the credential, then
-            // recheck the coordinator in case it rebooted while the dialog was open.
+            // Validate the selection, then recheck the coordinator before upload.
             await imageIdentity(file, info);
-            const token = await getOperatorKey();
             const current = await readStatus();
             if (current.busy || !current.confirmed || !current.next_slot ||
                 current.next_slot === current.slot) throw Error('El coordinador no está disponible para actualizar.');
@@ -170,7 +170,7 @@
             progress.hidden = false;
             progress.value = 0;
             result.textContent = 'Enviando la aplicación…';
-            const status = await upload(file, signed, token, expected.oldBoot);
+            const status = await upload(file, signed, expected.oldBoot);
             if (status === 409) {
                 // Browsers can replay POST on a reused connection when no
                 // response header arrived. The first request may have won.
@@ -180,10 +180,13 @@
                     return;
                 }
             }
+            if (status === 401) {
+                location.assign('/config');
+                return;
+            }
             if (status >= 400 && status < 500) {
                 remember(null);
-                if (status === 401) operatorKey = '';
-                const messages = {400: 'El coordinador rechazó la imagen.', 401: 'Clave de operador rechazada.',
+                const messages = {400: 'El coordinador rechazó la imagen.', 401: 'La sesión del panel ha caducado.',
                     403: 'El coordinador rechazó la firma de la aplicación.',
                     409: 'El coordinador tiene una actualización en curso o un arranque sin confirmar.',
                     413: 'La imagen supera el tamaño disponible.'};

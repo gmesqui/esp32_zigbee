@@ -10,7 +10,6 @@ export interface ZigbeePlatformConfig extends PlatformConfig {
   port?: number;
   path?: string;
   tls?: boolean;
-  writeToken?: string;
   pingIntervalSeconds?: number;
   reconnectDelaySeconds?: number;
   commandTimeoutSeconds?: number;
