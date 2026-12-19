@@ -48,5 +48,11 @@ int main(void) {
  stored.version=JOURNAL_VERSION;run();assert(diagnostic_journal_snapshot(&snap)&&snap.ready&&snap.count==5&&count==0);
  has_blob=0;reboot();diagnostic_journal_record(DJ_TX_FAIL,0,2,1,1);diagnostic_journal_record(DJ_ONLINE,2,2,0,0);diagnostic_journal_record(DJ_TX_FAIL,0,2,1,2);run();
  assert(diagnostic_journal_snapshot(&snap)&&snap.count==3&&snap.records[0].type==DJ_TX_FAIL&&snap.records[1].type==DJ_ONLINE&&snap.records[2].type==DJ_TX_FAIL);
- puts("PASS diagnostic journal: restart, retries, invalid history, event sequence, wrap, queue overflow and NVS failure");return 0;
+ has_blob=0;reboot();
+ diagnostic_journal_record(DJ_TX_FAIL,0,2,1,1);diagnostic_journal_record(DJ_UNAVAILABLE,99,2,30,1);
+ diagnostic_journal_record(DJ_TX_FAIL,0,2,1,2);diagnostic_journal_record(DJ_UNAVAILABLE,99,2,40,9);
+ diagnostic_journal_record(DJ_ONLINE,99,2,0,0);
+ diagnostic_journal_record(DJ_TX_FAIL,0,2,1,3);diagnostic_journal_record(DJ_UNAVAILABLE,99,2,50,1);run();
+ assert(diagnostic_journal_snapshot(&snap)&&snap.count==5&&snap.records[0].repeats==2&&snap.records[0].first_arg1==1&&snap.records[0].arg1==2&&snap.records[1].repeats==2&&snap.records[1].first_arg0==30&&snap.records[1].arg0==40&&snap.records[2].type==DJ_ONLINE&&snap.records[3].repeats==1&&snap.records[4].repeats==1);
+ puts("PASS diagnostic journal: restart, retries, invalid history, interleaved bursts, transitions, wrap, queue overflow and NVS failure");return 0;
 }

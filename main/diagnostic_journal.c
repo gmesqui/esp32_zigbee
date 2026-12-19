@@ -70,15 +70,17 @@ static void journal_task(void *unused)
             xSemaphoreTake(lock, portMAX_DELAY);
             /* Coalesce matching bursts even when other devices interleave. */
             int match = -1;
-            for (int i = (item.type == DJ_TX_FAIL ? (int)history.count - 1 : -1); i >= 0; --i) {
+            for (int i = (item.type == DJ_TX_FAIL || item.type == DJ_UNAVAILABLE ? (int)history.count - 1 : -1); i >= 0; --i) {
                 diagnostic_record_t *r = &history.records[i];
                 if (r->boot_id != item.boot_id) continue;
                 bool same_ieee = item.ieee && r->ieee && item.ieee == r->ieee;
                 bool same_nwk = item.nwk && item.nwk < 0xfff8 && item.nwk == r->nwk;
                 if (!same_ieee && !same_nwk) continue;
-                if (r->type != DJ_TX_FAIL) break;
-                if (r->ieee == item.ieee && r->nwk == item.nwk && r->arg0 == item.arg0 &&
-                    (uint32_t)(item.uptime_ms - r->uptime_ms) <= 60000) {
+                if (r->type != DJ_TX_FAIL && r->type != DJ_UNAVAILABLE) break;
+                bool same_detail = item.type == DJ_TX_FAIL ? r->arg0 == item.arg0 :
+                                   (r->arg1 & 7u) == (item.arg1 & 7u);
+                if (r->type == item.type && r->ieee == item.ieee && r->nwk == item.nwk &&
+                    same_detail && (uint32_t)(item.uptime_ms - r->uptime_ms) <= 60000) {
                     match = i;
                     break;
                 }
