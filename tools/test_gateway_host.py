@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +36,8 @@ def main():
         sources = [str(tmp / (stem + ".c")) for stem in FILES]
         exe = tmp / "gateway-test"
         subprocess.run(["cc", "-std=gnu11", "-O1", "-Werror=implicit-function-declaration",
-                        "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-ffunction-sections", "-fdata-sections",
+                        "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
                         "-I", str(tmp), "-I", str(TEST), "-I", str(cjson),
                         *sources, str(cjson / "cJSON.c"), str(TEST / "test.c"),
                         "-lm", "-o", str(exe)], check=True)

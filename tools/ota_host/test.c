@@ -5,7 +5,8 @@ static uint8_t input[8205], flash[sizeof(input)];
 static size_t flashed;
 static const esp_partition_t current = {"ota_0", 12000}, target = {"ota_1", 12000};
 static esp_app_desc_t app = {.version = "test", .project_name = "esp32_zigbee3"};
-static handler_t panel[2], cli[2];
+static handler_t panel[2], cli[2], lookup;
+static uint64_t lookup_value;
 static bool boot_selected, started, valid = true, save_network = true;
 static int restarts, aborted, finished, start_failure, send_failure;
 static unsigned random_counter;
@@ -79,6 +80,11 @@ const esp_app_desc_t *esp_app_get_description(void)
 bool zigbee_core_is_ready(void)
 {
     return true;
+}
+bool zigbee_rediscover(uint64_t ieee)
+{
+    lookup_value = ieee;
+    return ieee != 0 && ieee != UINT64_MAX;
 }
 bool esp_zb_lock_acquire(unsigned ms)
 {
@@ -187,6 +193,7 @@ int httpd_stop(httpd_handle_t s)
 }
 int httpd_register_uri_handler(httpd_handle_t s, const httpd_uri_t *uri)
 {
+    if (s == cli && !strcmp(uri->uri, "/rediscover")) { lookup = uri->handler; return 0; }
     assert(!strcmp(uri->uri, (s == panel) ? "/api/ota" : "/ota"));
     ((handler_t *)s)[uri->method] = uri->handler;
     return 0;
@@ -196,6 +203,7 @@ int httpd_req_get_hdr_value_str(httpd_req_t *r, const char *key, char *out, size
     const char *v = NULL;
     if (!strcmp(key, "X-OTA-Boot-ID"))
         v = r->requested_boot;
+    if (!strcmp(key, "X-IEEE")) v = r->ieee;
     if (!v || strlen(v) >= cap)
         return ESP_FAIL;
     strcpy(out, v);
@@ -283,6 +291,10 @@ int main(int argc, char **argv)
     fclose(f);
     coordinator_ota_init();
     assert(coordinator_ota_register_panel(panel) == 0 && coordinator_ota_start_server() == 0);
+    httpd_req_t discovery = {.ieee = "00124B0001234567"};
+    assert(lookup && lookup(&discovery) == ESP_OK && lookup_value == UINT64_C(0x00124B0001234567));
+    discovery.ieee = "wrong";
+    assert(lookup(&discovery) == ESP_FAIL && !strcmp(discovery.status, "400 Bad Request"));
     check_info(false);
     httpd_req_t r = request();
     r.requested_boot = NULL;

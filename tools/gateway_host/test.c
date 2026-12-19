@@ -6,6 +6,7 @@
 #include "ws_model.h"
 #include "ws_protocol.h"
 #include "client_actions.h"
+#include "zb_events.h"
 #include "cJSON.h"
 #include <assert.h>
 
@@ -93,6 +94,9 @@ const esp_app_desc_t *esp_app_get_description(void)
     return &app;
 }
 static int64_t clock_us;
+void zb_events_emit(const zb_event_t *event) { (void)event; }
+uint32_t rc_presence_probe_timeout_ms(bool sleepy) { (void)sleepy; return 320000; }
+uint32_t rc_presence_offline_timeout_ms(bool sleepy) { (void)sleepy; return 340000; }
 int64_t esp_timer_get_time(void)
 {
     return clock_us;
@@ -357,6 +361,23 @@ static void access_control(void)
 }
 int main(void)
 {
+    dm_init();
+    device_record_t *d = dm_get_or_create(123, 42);
+    assert(d);
+    clock_us = 1000000;
+    dm_touch(d, 90, -50);
+    d->presence_probe_sent_ms = 300000;
+    d->presence_probe_last_seen_ms = d->last_seen_ms;
+    clock_us = 400000000;
+    dm_touch(d, 0, 0); /* DEVICE_ANNCE: fresh contact without radio metrics. */
+    assert(d->online && d->last_seen_ms == 400000 && !d->presence_probe_sent_ms);
+    assert(d->radio_metrics_valid && d->last_lqi == 90 && d->last_rssi == -50);
+    dm_check_presence();
+    assert(d->online);
+    clock_us += 341000000;
+    dm_check_presence();
+    assert(!d->online);
+    clock_us = 0;
     cache_reboot();
     observed_write();
     streams();

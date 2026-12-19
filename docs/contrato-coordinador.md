@@ -23,3 +23,13 @@ Cuando la cola pierde eventos, el coordinador señala `event:capture_gap` y env�
 ## Comprobación local
 
 Con ESP-IDF 5.5.3 activo y un compilador C de host, ejecuta `python tools/test_gateway_host.py`. La prueba enlaza el protocolo, las acciones, el modelo, la persistencia y el control de acceso de producción con NVS, reloj, red y radio simulados. Las pruebas de migración OTA y del candidato C5/C6 se describen en la [guía OTA](ota-ethernet.md).
+
+## Redescubrimiento de una dirección IEEE
+
+La herramienta solicita al coordinador buscar un dispositivo por su IEEE sin abrir la admisión. Comprueba el IEEE del coordinador antes de enviar la petición.
+
+```sh
+python tools/rediscover.py esp32-zigbee.local "$COORDINADOR" "$DISPOSITIVO"
+```
+
+El servicio del puerto 8082 acepta `POST /rediscover` sin cuerpo, con la cabecera `X-IEEE` de 16 dígitos hexadecimales. Como el resto del acceso en esta versión, está disponible en la LAN sin credenciales. La aceptación solo indica que se inició la búsqueda. Sigue la consola TCP en `esp32-zigbee.local:2323` y comprueba `REDISCOVER verified` y una lectura posterior. El coordinador verifica la dirección mediante una consulta inversa antes de actualizarla. Hay cuatro solicitudes simultáneas como máximo y cada una caduca a los 75 segundos. La operación no puede reincorporar equipos sin alimentación o que ya hayan abandonado la red.

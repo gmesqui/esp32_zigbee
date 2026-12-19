@@ -16,6 +16,8 @@
 /** Initialise and start the Zigbee stack + main loop task.
  *  Must be called from app_main after NVS is ready. */
 void zigbee_core_init(void);
+// Under Zigbee lock. Acceptance alone never changes inventory.
+bool zigbee_rediscover(uint64_t ieee);
 
 /** Returns true once the coordinator is on-network and operational. */
 bool zigbee_core_is_ready(void);

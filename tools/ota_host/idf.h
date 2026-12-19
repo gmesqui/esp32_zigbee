@@ -64,7 +64,7 @@ typedef struct {
     uint8_t pad2[64], app_elf_sha256[32], tail[80];
 } esp_app_desc_t;
 typedef struct {
-    const char *requested_boot;
+    const char *requested_boot, *ieee;
     size_t content_len, offset, available;
     char status[40], reply[512];
 } httpd_req_t;
@@ -92,6 +92,7 @@ void esp_ota_abort(int);
 int esp_ota_set_boot_partition(const esp_partition_t *);
 const esp_app_desc_t *esp_app_get_description(void);
 bool zigbee_core_is_ready(void);
+bool zigbee_rediscover(uint64_t);
 bool esp_zb_lock_acquire(unsigned);
 void esp_zb_lock_release(void);
 uint16_t esp_zb_get_pan_id(void);

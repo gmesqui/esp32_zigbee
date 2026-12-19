@@ -660,6 +660,89 @@ static void configure_reporting_from_awake_window(device_record_t *dev,
 // Maintenance alarm — fires every MAINTENANCE_PERIOD_MS
 // ---------------------------------------------------------------------------
 
+// Network address discovery, followed by a unicast identity check. Only the
+// Zigbee task or callers holding its lock can access these bounded requests.
+typedef struct {
+    uint64_t ieee;
+    int64_t deadline;
+    uint32_t ticket;
+    uint16_t candidate, original, generation;
+    bool known;
+} lookup_t;
+
+static lookup_t lookups[4];
+static uint32_t lookup_serial;
+
+static lookup_t *lookup_active(void *ctx)
+{
+    uint32_t id = (uint32_t)(uintptr_t)ctx;
+    for (size_t i = 0; i < sizeof(lookups)/sizeof(*lookups); i++)
+        if (id && lookups[i].ticket == id && esp_timer_get_time() < lookups[i].deadline)
+            return &lookups[i];
+    return NULL;
+}
+
+static void lookup_reply(esp_zb_zdp_status_t status, esp_zb_zdo_nwk_addr_rsp_t *rsp, void *ctx)
+{
+    lookup_t *q = lookup_active(ctx);
+    if (!q) return;
+    ZB_LOG("REDISCOVER %016llX %s status=0x%02X", (unsigned long long)q->ieee,
+           q->candidate ? "IEEE_RSP" : "NWK_RSP", (unsigned)status);
+    if (status != ESP_ZB_ZDP_STATUS_SUCCESS || !rsp || rsp->nwk_addr == 0 ||
+        rsp->nwk_addr >= 0xfff8 || memcmp(rsp->ieee_addr, &q->ieee, 8)) return;
+    if (!q->candidate) {
+        q->candidate = rsp->nwk_addr;
+        esp_zb_zdo_ieee_addr_req_param_t req = {.dst_nwk_addr = q->candidate,
+                                                .addr_of_interest = q->candidate};
+        q->ticket = ++lookup_serial;
+        ZB_LOG("REDISCOVER verify nwk=0x%04X", q->candidate);
+        esp_zb_zdo_ieee_addr_req(&req, lookup_reply, (void *)(uintptr_t)q->ticket);
+        return;
+    }
+    if (rsp->nwk_addr != q->candidate) return;
+    q->ticket = 0;
+    dm_lock();
+    device_record_t *dev = dm_find_by_ieee(q->ieee);
+    device_record_t *owner = dm_find_by_nwk(q->candidate);
+    if ((owner && owner != dev) || (q->known != (dev != NULL)) ||
+        (dev && (dev->slot_generation != q->generation || dev->nwk_addr != q->original))) {
+        dm_unlock();
+        ZB_LOG("REDISCOVER conflicting or changed mapping, ignored");
+        return;
+    }
+    if (dev) dm_update_nwk(dev, q->candidate);
+    else dev = dm_get_or_create(q->ieee, q->candidate);
+    if (dev) dm_touch(dev, 0, 0);
+    dm_unlock();
+    if (!dev) return;
+    ZB_LOG("REDISCOVER verified %016llX nwk=0x%04X", (unsigned long long)q->ieee, q->candidate);
+    if (!q->known) di_enqueue(dev);
+    else dm_request_presence_probe(dev, "rediscover");
+}
+
+bool zigbee_rediscover(uint64_t ieee)
+{
+    int64_t now = esp_timer_get_time();
+    lookup_t *slot = NULL;
+    if (!ieee || ieee == UINT64_MAX) return false;
+    for (size_t i = 0; i < sizeof(lookups)/sizeof(*lookups); i++) {
+        if (!lookups[i].ticket || now >= lookups[i].deadline) slot = &lookups[i];
+        else if (lookups[i].ieee == ieee) return false;
+    }
+    if (!slot) return false;
+    dm_lock();
+    device_record_t *dev = dm_find_by_ieee(ieee);
+    *slot = (lookup_t){.ieee = ieee, .ticket = ++lookup_serial, .deadline = now + 75000000,
+                       .known = dev != NULL, .original = dev ? dev->nwk_addr : 0,
+                       .generation = dev ? dev->slot_generation : 0};
+    dm_unlock();
+    esp_zb_zdo_nwk_addr_req_param_t req = {.dst_nwk_addr = 0xfffd};
+    memcpy(req.ieee_addr_of_interest, &ieee, 8);
+    ZB_LOG("REDISCOVER NWK_REQ %016llX", (unsigned long long)ieee);
+    esp_zb_zdo_nwk_addr_req(&req, lookup_reply, (void *)(uintptr_t)slot->ticket);
+    return true;
+}
+
 static void maintenance_alarm(uint8_t param)
 {
     (void)param;
@@ -757,7 +840,8 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             device_record_t *dev = dm_get_or_create(ieee, nwk);
             if (dev) {
                 dm_update_nwk(dev, nwk);
-                dm_set_online(dev, true);
+                // An announcement is fresh contact, not just an availability change.
+                dm_touch(dev, 0, 0);
 
                 bool needs_interview =
                     (!dm_has_complete_descriptors(dev) ||

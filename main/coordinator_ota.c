@@ -341,6 +341,25 @@ esp_err_t coordinator_ota_register_panel(httpd_handle_t server)
     return err == ESP_OK ? httpd_register_uri_handler(server, &post) : err;
 }
 
+// A request only starts discovery. The Zigbee callback verifies the mapping.
+static esp_err_t cli_rediscover(httpd_req_t *req)
+{
+    char value[17];
+    if (req->content_len ||
+        httpd_req_get_hdr_value_str(req, "X-IEEE", value, sizeof(value)) != ESP_OK ||
+        strlen(value) != 16 || strspn(value, "0123456789abcdefABCDEF") != 16)
+        return reject(req, "400 Bad Request", "Expected 16 hexadecimal IEEE digits");
+    uint64_t ieee = strtoull(value, NULL, 16);
+    if (!claim_transfer()) return reject(req, "409 Conflict", "Busy");
+    bool ok = false;
+    if (zigbee_core_is_ready() && esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
+        ok = zigbee_rediscover(ieee);
+        esp_zb_lock_release();
+    }
+    release_transfer();
+    return ok ? httpd_resp_sendstr(req, "Lookup started") : reject(req, "409 Conflict", "Not ready or pending");
+}
+
 esp_err_t coordinator_ota_start_server(void)
 {
     httpd_handle_t server = NULL;
@@ -352,9 +371,11 @@ esp_err_t coordinator_ota_start_server(void)
     config.lru_purge_enable = true;
     const httpd_uri_t get = { .uri = "/ota", .method = HTTP_GET, .handler = send_info };
     const httpd_uri_t post = { .uri = "/ota", .method = HTTP_POST, .handler = cli_upload };
+    const httpd_uri_t lookup = { .uri = "/rediscover", .method = HTTP_POST, .handler = cli_rediscover };
     esp_err_t err = httpd_start(&server, &config);
     if (err == ESP_OK) err = httpd_register_uri_handler(server, &get);
     if (err == ESP_OK) err = httpd_register_uri_handler(server, &post);
+    if (err == ESP_OK) err = httpd_register_uri_handler(server, &lookup);
     if (err != ESP_OK && server) httpd_stop(server);
     if (err == ESP_OK && trial) xEventGroupSetBits(health, SERVER_READY);
     return err;
