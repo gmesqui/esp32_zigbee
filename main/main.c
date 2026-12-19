@@ -1,7 +1,9 @@
 #include <stdio.h>
 #include "board_config.h"
 #include "nvs_flash.h"
+#include "esp_system.h"
 #include "coordinator_ota.h"
+#include "diagnostic_journal.h"
 #include "nvs.h"
 #include "utils.h"
 #include "app_config.h"
@@ -29,6 +31,11 @@ void app_main(void)
     // 1. Initialise NVS flash (required by Zigbee stack and our own cache)
     // Recovery must preserve NVS, even if a new release cannot read it.
     ESP_ERROR_CHECK(nvs_flash_init());
+    if (!diagnostic_journal_init()) {
+        ZB_LOG("Diagnostic journal unavailable; coordinator continues");
+    } else {
+        diagnostic_journal_record(DJ_BOOT, 0, 0, (uint32_t)esp_reset_reason(), 0);
+    }
     coordinator_ota_init();
 
     ZB_LOG("=== %s Zigbee Coordinator booting (%s) ===", BOARD_SOC_NAME, BOARD_NAME);

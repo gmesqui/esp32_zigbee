@@ -236,3 +236,6 @@ void dm_clear_bindings(device_record_t *dev);
 /** Append one binding to the matching source endpoint. Returns true on success. */
 bool dm_add_binding(device_record_t *dev, uint8_t src_endpoint,
                     const binding_record_t *binding);
+
+/* Last cached radio values for diagnostic flags; zero if unavailable. */
+uint32_t dm_diagnostic_radio_bits(const device_record_t *dev);

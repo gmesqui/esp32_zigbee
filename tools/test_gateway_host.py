@@ -27,7 +27,7 @@ def main():
         for stem in FILES:
             for ext in (".c", ".h"):
                 shutil.copy2(MAIN / (stem + ext), tmp)
-        for name in ("zb_events.h", "ws_transport.h"):
+        for name in ("zb_events.h", "ws_transport.h", "diagnostic_journal.h"):
             shutil.copy2(MAIN / name, tmp)
         for name in SHIMS:
             dest = tmp / name

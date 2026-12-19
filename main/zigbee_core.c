@@ -1,4 +1,5 @@
 #include "zigbee_core.h"
+#include "diagnostic_journal.h"
 #include "coordinator_ota.h"
 #include "zb_events.h"
 #include "device_manager.h"
@@ -836,6 +837,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             ZB_LOG("SIGNAL DEVICE_ANNCE ieee=%s nwk=0x%04X cap=0x%02X",
                    ibuf, nwk, p->capability);
 
+            diagnostic_journal_record(DJ_ANNOUNCE, ieee, nwk, p->capability, 0);
             dm_lock();
             device_record_t *dev = dm_get_or_create(ieee, nwk);
             if (dev) {
@@ -922,6 +924,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             ZB_LOG("SIGNAL DEVICE_UPDATE ieee=%s nwk=0x%04X status=%u tc_action=%u",
                    ibuf, p->short_addr, p->status, p->tc_action);
 
+            diagnostic_journal_record(DJ_UPDATE, ieee, p->short_addr, p->status, p->tc_action);
             dm_lock();
             device_record_t *dev = dm_find_by_ieee(ieee);
             if (dev) {
@@ -952,6 +955,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             ZB_LOG("SIGNAL LEAVE_INDICATION ieee=%s rejoin=%u",
                    ibuf, p->rejoin);
 
+            diagnostic_journal_record(DJ_LEAVE, ieee, 0xffff, p->rejoin, 0);
             int removed_idx = -1;
             dm_lock();
             device_record_t *dev = dm_find_by_ieee(ieee);
@@ -998,6 +1002,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             dm_lock();
             device_record_t *dev = dm_find_by_nwk(p->short_addr);
             if (dev) {
+                uint32_t age = dev->last_seen_ms ? utils_uptime_ms() - dev->last_seen_ms : UINT32_MAX;
+                uint32_t flags = (dev->is_sleepy ? 1u : 0u) | (dev->online ? 2u : 0u) |
+                                 (dev->presence_probe_sent_ms ? 4u : 0u) | dm_diagnostic_radio_bits(dev);
+                diagnostic_journal_record(DJ_UNAVAILABLE, dev->ieee_addr, p->short_addr, age, flags);
                 bool fresh_sleepy = false;
                 if (dev->is_sleepy && dev->last_seen_ms != 0) {
                     uint32_t age_ms = utils_uptime_ms() - dev->last_seen_ms;
@@ -1023,6 +1031,8 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                         ZB_LOG("DEVICE %s OFFLINE (unavailable)", dm_display_name(dev));
                     }
                 }
+            } else {
+                diagnostic_journal_record(DJ_UNAVAILABLE, 0, p->short_addr, UINT32_MAX, UINT32_MAX);
             }
             dm_unlock();
             break;
@@ -1078,6 +1088,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
 static void zb_zcl_send_status_handler(esp_zb_zcl_command_send_status_message_t message)
 {
     if (message.dst_addr.addr_type == ESP_ZB_ZCL_ADDR_TYPE_SHORT) {
+        if (message.status != 0)
+            diagnostic_journal_record(DJ_TX_FAIL, 0, message.dst_addr.u.short_addr,
+                                      (uint32_t)message.status, ((uint32_t)message.tsn << 16) |
+                                      ((uint32_t)message.src_endpoint << 8) | message.dst_endpoint);
         ZB_LOG("TX STATUS status=0x%X tsn=0x%02X dst=0x%04X src_ep=%u dst_ep=%u",
                (unsigned)message.status, message.tsn, message.dst_addr.u.short_addr,
                message.src_endpoint, message.dst_endpoint);

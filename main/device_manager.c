@@ -1,4 +1,5 @@
 #include "device_manager.h"
+#include "diagnostic_journal.h"
 #include "report_config.h"
 #include "zb_events.h"
 #include "utils.h"
@@ -176,13 +177,22 @@ void dm_update_nwk(device_record_t *dev, uint16_t new_nwk_addr)
     if (!dev || dev->nwk_addr == new_nwk_addr) return;
     ZB_LOG("DEVICE %s nwk_addr 0x%04X -> 0x%04X",
            dm_display_name(dev), dev->nwk_addr, new_nwk_addr);
+    diagnostic_journal_record(DJ_ADDRESS_CHANGE, dev->ieee_addr, new_nwk_addr, dev->nwk_addr, 0);
     dev->nwk_addr = new_nwk_addr;
     dev->dirty = true;
+}
+
+uint32_t dm_diagnostic_radio_bits(const device_record_t *dev)
+{
+    if (!dev || !dev->radio_metrics_valid) return 0;
+    return (1u << 24) | ((uint32_t)(uint8_t)dev->last_rssi << 16) |
+           ((uint32_t)dev->last_lqi << 8);
 }
 
 void dm_touch(device_record_t *dev, uint8_t lqi, int8_t rssi)
 {
     if (!dev) return;
+    uint32_t previous_seen = dev->last_seen_ms;
     dev->last_seen_ms = utils_uptime_ms();
     dm_clear_presence_probe(dev);
     if (!(lqi == 0 && rssi == 0)) {
@@ -192,6 +202,8 @@ void dm_touch(device_record_t *dev, uint8_t lqi, int8_t rssi)
     }
 
     if (!dev->online) {
+        diagnostic_journal_record(DJ_ONLINE, dev->ieee_addr, dev->nwk_addr,
+                                  previous_seen ? dev->last_seen_ms - previous_seen : UINT32_MAX, dm_diagnostic_radio_bits(dev));
         dev->online = true;
         ZB_LOG("DEVICE %s ONLINE nwk=0x%04X lqi=%u rssi=%d",
                dm_display_name(dev), dev->nwk_addr,
@@ -206,6 +218,9 @@ bool dm_set_online(device_record_t *dev, bool online)
     if (dev->online == online) return false;
 
     dev->online = online;
+    if (online)
+        diagnostic_journal_record(DJ_ONLINE, dev->ieee_addr, dev->nwk_addr,
+                                  dev->last_seen_ms ? utils_uptime_ms() - dev->last_seen_ms : UINT32_MAX, 1u | dm_diagnostic_radio_bits(dev));
     if (!online) {
         dm_clear_presence_probe(dev);
     }
@@ -345,6 +360,8 @@ bool dm_request_presence_probe(device_record_t *dev, const char *reason)
     uint16_t cluster_id = 0;
     uint16_t attr_id = 0;
     if (!dm_select_presence_probe_attr(dev, &endpoint, &cluster_id, &attr_id)) {
+        diagnostic_journal_record(DJ_PROBE, dev->ieee_addr, dev->nwk_addr,
+                                  now - dev->last_seen_ms, UINT32_MAX);
         ZB_LOG("PRESENCE probe skip %s reason=%s: no readable endpoint",
                dm_display_name(dev), reason ? reason : "?");
         return false;
@@ -373,6 +390,9 @@ bool dm_request_presence_probe(device_record_t *dev, const char *reason)
            dm_display_name(dev), reason ? reason : "?",
            (unsigned long)((now - dev->last_seen_ms) / 1000u),
            dev->nwk_addr, endpoint, utils_cluster_name(cluster_id), attr_id);
+    diagnostic_journal_record(DJ_PROBE, dev->ieee_addr, dev->nwk_addr,
+                              now - dev->last_seen_ms, ((uint32_t)endpoint << 24) |
+                              ((uint32_t)cluster_id << 8) | (attr_id & 0xff));
     esp_zb_zcl_read_attr_cmd_req(&cmd);
     return true;
 }
@@ -411,7 +431,9 @@ void dm_check_presence(void)
 
         if (age_ms > offline_threshold) {
             uint32_t secs = age_ms / 1000u;
+            uint32_t probe_pending = d->presence_probe_sent_ms != 0;
             if (dm_set_online(d, false)) {
+                diagnostic_journal_record(DJ_OFFLINE_TIMEOUT, d->ieee_addr, d->nwk_addr, age_ms, probe_pending);
                 ZB_LOG("DEVICE %s OFFLINE (no contact %lu s)", dm_display_name(d),
                        (unsigned long)secs);
             }

@@ -6,6 +6,7 @@
 #include "button_handler.h"
 #include "client_actions.h"
 #include "device_manager.h"
+#include "diagnostic_journal.h"
 #include "eth_driver.h"
 #include "nvs_cache.h"
 #include "tcp_console.h"
@@ -990,7 +991,7 @@ static const char s_web_index_html[] =
 "<section class=\"page\" id=\"page-device\"><div id=\"devicePage\" class=\"stack\"></div></section>"
 "<section class=\"page\" id=\"page-zigbee\"><h2>Salud Zigbee</h2><div class=\"grid\" id=\"zigbeeMetrics\"></div><div class=\"panel\" id=\"zigbeeDiag\"></div><h2>Actividad Zigbee</h2><div class=\"events\" id=\"zigbeeEvents\"></div></section>"
 "<section class=\"page\" id=\"page-network\"><h2>Red y servicios</h2><div class=\"grid\" id=\"networkMetrics\"></div><div class=\"panel\" id=\"networkDiag\"></div></section>"
-"<section class=\"page\" id=\"page-events\"><h2>Eventos recientes</h2><div class=\"events\" id=\"events\"></div></section>"
+"<section class=\"page\" id=\"page-events\"><h2>Eventos recientes</h2><p><a href=\"/api/diagnostics\">Ver diagnóstico persistente (JSON)</a></p><div class=\"events\" id=\"events\"></div></section>"
 "</main><script>"
 "let cfg={},lastStatus=null,autoRefresh=true,configDirty=false,ws=null,wsRetry=null,wsLive=false,statusLoadedAt=0,statusUptimeAt=0;"
 "const CONFIG_FIELD_IDS=['mdns_hostname','mdns_instance','ntp_server','timezone','permit_join_duration_s','report_always_on_max_s','report_sleepy_max_s','presence_probe_grace_s','presence_offline_grace_s'];"
@@ -1272,6 +1273,59 @@ static esp_err_t web_json_stream_finish(web_json_stream_t *s)
     if (err == ESP_OK) {
         err = httpd_resp_send_chunk(s->req, NULL, 0);
     }
+    return err;
+}
+
+/* Copy under the journal's lock, then stream without holding it. */
+static esp_err_t web_get_diagnostics_handler(httpd_req_t *req)
+{
+    diagnostic_snapshot_t *snapshot = calloc(1, sizeof(*snapshot));
+    if (!snapshot) {
+        return web_send_error_json(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "out_of_memory", "Diagnostic snapshot unavailable");
+    }
+    bool have_snapshot = diagnostic_journal_snapshot(snapshot);
+    if (!have_snapshot || !snapshot->ready) {
+        char body[160];
+        if (have_snapshot) {
+            snprintf(body, sizeof(body),
+                     "{\"error\":\"diagnostics_unavailable\",\"ready\":false,\"storage_errors\":%lu,\"dropped\":%lu}",
+                     (unsigned long)snapshot->storage_errors,
+                     (unsigned long)snapshot->dropped);
+        } else {
+            strcpy(body, "{\"error\":\"diagnostics_unavailable\"}");
+        }
+        free(snapshot);
+        web_resp_close_after_send(req);
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_sendstr(req, body);
+    }
+    web_json_stream_t out;
+    web_json_stream_init(&out, req);
+    web_json_stream_printf(&out,
+        "{\"capacity\":%u,\"count\":%lu,\"dropped\":%lu,\"storage_errors\":%lu,\"overwritten\":%lu,\"records\":[",
+        (unsigned)DIAGNOSTIC_JOURNAL_CAPACITY, (unsigned long)snapshot->count,
+        (unsigned long)snapshot->dropped, (unsigned long)snapshot->storage_errors,
+        (unsigned long)snapshot->overwritten);
+    uint32_t count = snapshot->count;
+    if (count > DIAGNOSTIC_JOURNAL_CAPACITY) count = DIAGNOSTIC_JOURNAL_CAPACITY;
+    for (uint32_t i = 0; i < count; ++i) {
+        const diagnostic_record_t *r = &snapshot->records[i];
+        web_json_stream_printf(&out,
+            "%s{\"ieee\":\"0x%016llX\",\"nwk\":%u,\"type\":%u,\"boot_id\":%lu,"
+            "\"uptime_ms\":%lu,\"unix_seconds\":%lld,\"arg0\":%lu,\"arg1\":%lu,"
+            "\"first_uptime_ms\":%lu,\"first_arg0\":%lu,\"first_arg1\":%lu,\"repeats\":%lu}",
+            i ? "," : "", (unsigned long long)r->ieee, (unsigned)r->nwk,
+            (unsigned)r->type, (unsigned long)r->boot_id, (unsigned long)r->uptime_ms,
+            (long long)r->unix_seconds, (unsigned long)r->arg0, (unsigned long)r->arg1,
+            (unsigned long)r->first_uptime_ms, (unsigned long)r->first_arg0,
+            (unsigned long)r->first_arg1,
+            (unsigned long)r->repeats);
+    }
+    web_json_stream_text(&out, "]}");
+    esp_err_t err = web_json_stream_finish(&out);
+    free(snapshot);
     return err;
 }
 
@@ -2599,6 +2653,14 @@ static esp_err_t start_server(void)
     if (err != ESP_OK) {
         return err;
     }
+
+    const httpd_uri_t diagnostics_uri = {
+        .uri = "/api/diagnostics",
+        .method = HTTP_GET,
+        .handler = web_get_diagnostics_handler,
+    };
+    err = httpd_register_uri_handler(s_server, &diagnostics_uri);
+    if (err != ESP_OK) return err;
 
     httpd_uri_t get_config_uri = {
         .uri = "/api/config",

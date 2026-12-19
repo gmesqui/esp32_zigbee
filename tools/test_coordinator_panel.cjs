@@ -36,3 +36,11 @@ test('los resets requieren el encabezado específico antes de borrar', () => {
     assert.ok(source.includes("'"+action+"');"));
   }
 });
+
+test('la página Eventos permite consultar el diagnóstico persistente', () => {
+  const line = source.split('\n').find(line => line.includes('id=\\"page-events\\"'));
+  assert.ok(line);
+  const html = JSON.parse(line);
+  assert.match(html, /<a href="\/api\/diagnostics">Ver diagnóstico persistente \(JSON\)<\/a>/);
+  assert.doesNotMatch(html, /<form|<button/);
+});

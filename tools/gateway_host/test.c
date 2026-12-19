@@ -7,6 +7,7 @@
 #include "ws_protocol.h"
 #include "client_actions.h"
 #include "zb_events.h"
+#include "diagnostic_journal.h"
 #include "cJSON.h"
 #include <assert.h>
 
@@ -94,6 +95,14 @@ const esp_app_desc_t *esp_app_get_description(void)
     return &app;
 }
 static int64_t clock_us;
+static uint16_t diagnostic_type;
+static uint32_t diagnostic_arg1;
+void diagnostic_journal_record(uint16_t type, uint64_t ieee, uint16_t nwk,
+                               uint32_t arg0, uint32_t arg1)
+{
+    diagnostic_type = type; diagnostic_arg1 = arg1;
+    (void)ieee; (void)nwk; (void)arg0;
+}
 void zb_events_emit(const zb_event_t *event) { (void)event; }
 uint32_t rc_presence_probe_timeout_ms(bool sleepy) { (void)sleepy; return 320000; }
 uint32_t rc_presence_offline_timeout_ms(bool sleepy) { (void)sleepy; return 340000; }
@@ -365,7 +374,9 @@ int main(void)
     device_record_t *d = dm_get_or_create(123, 42);
     assert(d);
     clock_us = 1000000;
+    assert(dm_diagnostic_radio_bits(d) == 0);
     dm_touch(d, 90, -50);
+    assert(diagnostic_type == DJ_ONLINE && diagnostic_arg1 == (0x01000000u | (206u << 16) | (90u << 8)));
     d->presence_probe_sent_ms = 300000;
     d->presence_probe_last_seen_ms = d->last_seen_ms;
     clock_us = 400000000;

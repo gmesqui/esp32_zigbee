@@ -1,4 +1,5 @@
 #include "command_watch.h"
+#include "diagnostic_journal.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_timer.h"
 
@@ -89,10 +90,12 @@ bool command_watch_result(command_origin_t *origin, bool *applied)
 {
     int64_t now = esp_timer_get_time();
     bool found = false;
+    watch_t completed = {0};
     portENTER_CRITICAL(&lock);
     for (unsigned i = 0; i < sizeof(watches) / sizeof(*watches); ++i) {
         watch_t *w = &watches[i];
         if (w->ticket && (w->observed || now >= w->expires)) {
+            completed = *w;
             *origin = w->origin;
             *applied = w->observed;
             w->ticket = 0;
@@ -101,5 +104,9 @@ bool command_watch_result(command_origin_t *origin, bool *applied)
         }
     }
     portEXIT_CRITICAL(&lock);
+    if (found)
+        diagnostic_journal_record(completed.observed ? DJ_COMMAND_OBSERVED : DJ_COMMAND_TIMEOUT,
+                                  completed.ieee, 0xffff, completed.ticket,
+                                  ((uint32_t)completed.ep << 8) | (completed.dispatched ? 1u : 0u));
     return found;
 }

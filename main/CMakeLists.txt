@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "coordinator_ota.c"
+        "diagnostic_journal.c"
         "app_config.c"
         "gateway_access.c"
         "utils.c"
