@@ -36,7 +36,7 @@ $dev | ConvertTo-Json -Depth 8
 
 ## Captura TCP en tiempo real
 
-La consola TCP escucha en el puerto `2323`. Refleja los mismos logs utiles y acepta las mismas teclas que la consola serie.
+La consola TCP escucha en el puerto `2323`. Refleja los logs de la consola serie y solo admite las consultas `1`, `2`, `3`, `4`, `5` y `?`. Las demás teclas requieren la consola física.
 
 Conexion interactiva rapida:
 
@@ -74,6 +74,25 @@ Teclas disponibles:
 - `r`: reentrevistar dispositivo, modo interactivo.
 - `e`: borrar cache NVS de dispositivos, pide confirmacion `YES`.
 - `?`: ayuda.
+
+## Compatibilidad TCLK
+
+El modo estricto es el predeterminado. Para equipos antiguos que no completan el intercambio de clave individual con el centro de confianza, el panel ofrece **Acciones → Intercambio de clave TCLK → Activar compatibilidad**. Cierra el join y espera a que Zigbee esté listo antes de cambiar de modo.
+
+**La compatibilidad reduce la seguridad para toda la red.** Afecta a las altas y a las reconexiones, incluso con el join cerrado. Persiste tras reiniciar. El cambio conserva el cifrado de red y las claves existentes. La opción **Restaurar modo estricto** vuelve a exigir el intercambio y puede dejar fuera a equipos antiguos cuando intenten reconectarse. Ambas acciones requieren confirmación. La confirmación del panel evita cambios accidentales. Cualquier cliente de la LAN de desarrollo puede enviar la orden.
+
+Consulta `GET http://esp32-zigbee.local:8080/api/status`. Con `zigbee.ready=true`, el campo `zigbee.tclk_legacy` muestra la política solicitada al SDK. La API pública del SDK no ofrece lectura de ese ajuste. La admisión se abre y se cierra por separado con `POST /api/permit-join`.
+
+| Operación en `PUT /api/tclk` | Cuerpo JSON | Encabezado `X-Confirm-Action` |
+| --- | --- | --- |
+| Activar compatibilidad | `{"legacy":true}` | `tclk-legacy` |
+| Restaurar modo estricto | `{"legacy":false}` | `tclk-strict` |
+
+La respuesta correcta indica el valor aplicado en `legacy`. Un cuerpo incorrecto devuelve HTTP 400. La falta de confirmación, el join abierto o la pila ocupada devuelven 409. Si el guardado falla, el coordinador devuelve 500 y aplica modo estricto en ejecución. Si aparece `zigbee.tclk_storage_error=true`, vuelve a guardar el modo estricto y verifica que el error desaparece. La preferencia anterior podría reaparecer al reiniciar.
+
+Al migrar desde una versión anterior, consultar la preferencia ausente no escribe en NVS. La primera confirmación guarda en NVS la entrada `zb_tclk/legacy_xpan` con el PAN extendido autorizado o cero para exigir TCLK. El coordinador aplica el modo estricto si falta el ajuste, no puede leerlo, el PAN extendido cambia o se forma una red nueva. El cambio no toca `zb_storage` ni la caché de equipos. Antes de restablecer o formar una red nueva se invalida la aprobación, aunque el coordinador reutilice el PAN extendido. Si no puede invalidarla, cancela esa operación. Durante una OTA, la preferencia se restaura después de validar la identidad de la red.
+
+Para probar la política en el ordenador, ejecuta `python3 tools/test_tclk_policy.py -v` y `node --test tools/test_coordinator_panel.cjs`. Para validarla en placa, comprueba el IEEE del equipo, el resultado de `DEVICE_AUTHORIZED`, su permanencia después del plazo de 15 segundos y una lectura nueva con el join cerrado. Verifica también la reconexión y la recuperación de la política tras reiniciar el coordinador. Una entrevista inicial por sí sola no acredita la asociación.
 
 ## Ordenes HTTP utiles
 

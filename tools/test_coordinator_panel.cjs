@@ -44,3 +44,42 @@ test('la página Eventos permite consultar el diagnóstico persistente', () => {
   assert.match(html, /<a href="\/api\/diagnostics">Ver diagnóstico persistente \(JSON\)<\/a>/);
   assert.doesNotMatch(html, /<form|<button/);
 });
+
+test('TCLK exige confirmación y mantiene separada la apertura del join', async () => {
+  const calls = [], prompts = [];
+  const elements = {};
+  const ctx = vm.createContext({
+    confirm: text => { prompts.push(text); return prompts.length > 1; },
+    document: {getElementById: id => elements[id] ||= {}},
+    j: async (url,opt) => calls.push({url,opt}),
+    load: async () => {},
+  });
+  const policy = source.split('\n').filter(line => /^"(?:async )?function (?:renderTclk|setTclk)\(/.test(line))
+    .map(line => JSON.parse(line)).join('\n');
+  const {renderTclk,setTclk} = vm.runInContext(policy+'\n({renderTclk,setTclk})',ctx);
+  renderTclk({zigbee:{ready:false}});
+  assert.equal(elements.tclkLegacy.disabled,true);
+  assert.equal(elements.tclkStrict.disabled,true);
+  for (const active of [false,true]) {
+    renderTclk({zigbee:{ready:true,tclk_legacy:active}});
+    assert.equal(elements.tclkLegacy.disabled,active);
+    assert.equal(elements.tclkStrict.disabled,!active);
+  }
+  renderTclk({zigbee:{ready:true,tclk_legacy:false,tclk_storage_error:true}});
+  assert.equal(elements.tclkLegacy.disabled,true);
+  assert.equal(elements.tclkStrict.disabled,false);
+  assert.match(elements.tclkMode.textContent,/reiniciar/);
+  await setTclk(true);
+  assert.equal(calls.length,0);
+  assert.match(prompts[0],/toda la red/);
+  assert.match(prompts[0],/reiniciar/);
+  await setTclk(true);
+  await setTclk(false);
+  assert.equal(calls.length,2);
+  for (const [i,{url,opt}] of calls.entries()) {
+    assert.equal(url,'/api/tclk');
+    assert.equal(opt.method,'PUT');
+    assert.deepEqual(JSON.parse(opt.body),{legacy:i === 0});
+    assert.equal(opt.headers['X-Confirm-Action'],i === 0 ? 'tclk-legacy' : 'tclk-strict');
+  }
+});

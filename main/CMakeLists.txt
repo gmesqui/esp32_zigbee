@@ -24,6 +24,7 @@ idf_component_register(
         "ws_transport.c"
         "serial_cmd.c"
         "zigbee_core.c"
+        "tclk_policy.c"
         "zb_events.c"
         "eth_driver.c"
         "time_sync.c"

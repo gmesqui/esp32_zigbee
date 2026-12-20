@@ -1,4 +1,5 @@
 #include "zigbee_core.h"
+#include "tclk_policy.h"
 #include "diagnostic_journal.h"
 #include "coordinator_ota.h"
 #include "zb_events.h"
@@ -767,6 +768,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
         // ----- Stack / BDB startup -----
 
         case ESP_ZB_ZDO_SIGNAL_SKIP_STARTUP:
+            // Restore as soon as the stack exposes the stored network. BDB
+            // may reinitialize its policy, so reapply before reporting ready.
+            tclk_policy_restore(err != ESP_OK || coordinator_ota_trial_boot() ||
+                                storage_was_blank || esp_zb_bdb_is_factory_new());
             ZB_LOG("SIGNAL SKIP_STARTUP — initialising BDB");
             esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
             break;
@@ -774,6 +779,10 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
         case ESP_ZB_BDB_SIGNAL_DEVICE_FIRST_START:
             if (err == ESP_OK && esp_zb_bdb_is_factory_new() &&
                 !coordinator_ota_trial_boot() && storage_was_blank && dm_count() == 0) {
+                if (tclk_policy_new_network() != ESP_OK) {
+                    ZB_LOG("FIRST_START: failed to clear TCLK approval; formation suppressed");
+                    break;
+                }
                 ZB_LOG("SIGNAL FIRST_START — forming new network");
                 esp_zb_bdb_start_top_level_commissioning(
                     ESP_ZB_BDB_MODE_NETWORK_FORMATION);
@@ -786,6 +795,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             if (err == ESP_OK) {
                 uint8_t  ch    = esp_zb_get_current_channel();
                 uint16_t pan   = esp_zb_get_pan_id();
+                tclk_policy_restore(true);
                 ZB_LOG("SIGNAL FORMATION OK channel=%u pan_id=0x%04X", ch, pan);
                 s_network_ready = true;
                 button_handler_set_stack_ready(true);
@@ -803,6 +813,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
             if (err == ESP_OK && coordinator_ota_network_matches()) {
                 uint8_t  ch  = esp_zb_get_current_channel();
                 uint16_t pan = esp_zb_get_pan_id();
+                tclk_policy_restore(false);
                 ZB_LOG("SIGNAL DEVICE_REBOOT — network restored channel=%u pan_id=0x%04X",
                        ch, pan);
                 s_network_ready = true;
@@ -811,6 +822,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                 start_time_attr_refresh();
                 di_startup_probe_known_devices();
             } else {
+                tclk_policy_restore(true);
                 ZB_LOG("DEVICE_REBOOT: restore failed (0x%X); preserving stored network", err);
             }
             break;
@@ -1042,6 +1054,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
         {
             uint8_t *duration = (uint8_t *)esp_zb_app_signal_get_params(signal_struct->p_app_signal);
             bool open = (*duration > 0);
+            tclk_policy_join_signal(open);
             ZB_LOG("SIGNAL PERMIT_JOIN %s duration=%u",
                    open ? "OPEN" : "CLOSED", *duration);
             led_set_permit_join(open);

@@ -17,6 +17,7 @@
 #include "ws_protocol.h"
 #include "zcl_handler.h"
 #include "zigbee_core.h"
+#include "tclk_policy.h"
 
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -986,7 +987,7 @@ static const char s_web_index_html[] =
 "<p>La instalación reiniciará el coordinador e interrumpirá temporalmente el servicio Zigbee.</p>"
 "<div class=\"actions\"><button id=\"otaInstall\" type=\"submit\" disabled>Instalar y reiniciar</button><button type=\"button\" id=\"otaCheck\" class=\"secondary\">Comprobar estado</button><button type=\"button\" id=\"otaDismiss\" class=\"secondary\" hidden>Dejar de comprobar</button></div></form>"
 "<progress id=\"otaProgress\" aria-label=\"Envío de firmware\" max=\"100\" value=\"0\" hidden></progress><div id=\"otaResult\" class=\"msg\" role=\"status\"></div></section>"
-"<section class=\"page\" id=\"page-actions\"><h2>Join</h2><div class=\"actions\"><button id=\"joinOpen\">Abrir join</button><button class=\"warn\" id=\"joinClose\">Cerrar join</button></div><h2>Acciones</h2><div class=\"actions\"><button class=\"secondary\" id=\"timeResync\">Sincronizar hora</button><button class=\"secondary\" id=\"configureAll\">Reconfigurar reporting en todos</button><button class=\"secondary\" id=\"closeWs\">Cerrar WebSocket</button><button class=\"warn\" id=\"eraseCache\">Borrar cache dispositivos</button><button class=\"warn\" id=\"reboot\">Reiniciar</button><button class=\"warn\" id=\"zbReset\">Reset red Zigbee</button></div></section>"
+"<section class=\"page\" id=\"page-actions\"><h2>Join</h2><div class=\"actions\"><button id=\"joinOpen\">Abrir join</button><button class=\"warn\" id=\"joinClose\">Cerrar join</button></div><h2>Intercambio de clave TCLK</h2><p id=\"tclkMode\" role=\"status\">Consultando la política de red…</p><p>La compatibilidad permite que equipos antiguos permanezcan sin completar el intercambio de clave individual. Reduce la seguridad en toda la red, también en las reconexiones. Se conserva al cerrar el join y al reiniciar.</p><div class=\"actions\"><button id=\"tclkLegacy\" class=\"warn\" disabled>Activar compatibilidad</button><button id=\"tclkStrict\" disabled>Restaurar modo estricto</button></div><div id=\"tclkResult\" class=\"msg\" role=\"status\"></div><h2>Acciones</h2><div class=\"actions\"><button class=\"secondary\" id=\"timeResync\">Sincronizar hora</button><button class=\"secondary\" id=\"configureAll\">Reconfigurar reporting en todos</button><button class=\"secondary\" id=\"closeWs\">Cerrar WebSocket</button><button class=\"warn\" id=\"eraseCache\">Borrar cache dispositivos</button><button class=\"warn\" id=\"reboot\">Reiniciar</button><button class=\"warn\" id=\"zbReset\">Reset red Zigbee</button></div></section>"
 "<section class=\"page\" id=\"page-devices\"><h2>Dispositivos</h2><div class=\"toolbar\"><label>Buscar<input id=\"deviceSearch\" placeholder=\"nombre, IEEE o modelo\"></label><label>Filtro<select id=\"deviceFilter\"><option value=\"all\">Todos</option><option value=\"online\">Online</option><option value=\"offline\">Offline</option><option value=\"sleepy\">Sleepy</option><option value=\"router\">Routers / always-on</option><option value=\"reporting\">Reporting pendiente</option></select></label></div><table><thead><tr><th>Nombre</th><th>IEEE</th><th>Estado</th><th>Lecturas</th><th>Modelo</th><th>Acciones</th></tr></thead><tbody id=\"devices\"></tbody></table></section>"
 "<section class=\"page\" id=\"page-device\"><div id=\"devicePage\" class=\"stack\"></div></section>"
 "<section class=\"page\" id=\"page-zigbee\"><h2>Salud Zigbee</h2><div class=\"grid\" id=\"zigbeeMetrics\"></div><div class=\"panel\" id=\"zigbeeDiag\"></div><h2>Actividad Zigbee</h2><div class=\"events\" id=\"zigbeeEvents\"></div></section>"
@@ -1042,6 +1043,7 @@ static const char s_web_index_html[] =
 "function showPage(){let p=pageName();document.querySelectorAll('.page').forEach(x=>x.classList.toggle('active',x.id==='page-'+p));document.querySelectorAll('nav a').forEach(x=>x.classList.toggle('active',x.dataset.page===(p==='device'?'devices':p)))}"
 "async function load(forceForm){const s=await j('/api/status');cfg=s.config;"
 "lastStatus=s;"
+"renderTclk(s);"
 "statusLoadedAt=Math.floor(Date.now()/1000);statusUptimeAt=(s.system&&s.system.uptime_s)||0;"
 "fillConfigForm(!!forceForm);"
 "document.getElementById('metrics').innerHTML=["
@@ -1051,6 +1053,7 @@ static const char s_web_index_html[] =
 "metric('Zigbee',s.zigbee.ready?'listo':'iniciando',s.zigbee.ready?'ok':'bad'),"
 "metric('Canal/PAN',s.zigbee.ready?(s.zigbee.channel+' / 0x'+Number(s.zigbee.pan_id).toString(16).padStart(4,'0').toUpperCase()):'-'),"
 "metric('Hora',s.time.synced?'sincronizada':'pendiente',s.time.synced?'ok':'bad'),"
+"metric('TCLK',s.zigbee.tclk_legacy?'compatible':'estricto',s.zigbee.tclk_legacy?'bad':''),"
 "metric('Join',s.permit_join.active?('abierto '+s.permit_join.remaining_s+'s'):'cerrado',s.permit_join.active?'ok':''),"
 "metric('Dispositivos',s.devices.length+'/'+s.device_capacity),"
 "metric('Online',s.online_devices),"
@@ -1080,6 +1083,10 @@ static const char s_web_index_html[] =
 "document.getElementById('exportJson').onclick=exportStatus;"
 "document.getElementById('deviceSearch').oninput=renderDevices;"
 "document.getElementById('deviceFilter').onchange=renderDevices;"
+"function renderTclk(s){const z=s.zigbee,legacy=z.tclk_legacy,ready=z.ready&&typeof legacy==='boolean';document.getElementById('tclkMode').textContent=z.tclk_storage_error?'Error de guardado o lectura. Modo estricto en ejecución. La compatibilidad podría volver al reiniciar. Vuelva a guardar el modo estricto.':ready?(legacy?'Compatibilidad activa en toda la red':'Modo estricto activo'):'Política no disponible';document.getElementById('tclkLegacy').disabled=!ready||legacy||!!z.tclk_storage_error;document.getElementById('tclkStrict').disabled=!ready||(!legacy&&!z.tclk_storage_error)}"
+"async function setTclk(legacy){const warning=legacy?'¿Permitir altas y reconexiones sin intercambio individual TCLK en toda la red? La reducción de seguridad persiste tras reiniciar.':'¿Exigir TCLK en toda la red? Los dispositivos antiguos podrían dejar de reconectarse.';if(!confirm(warning))return;const out=document.getElementById('tclkResult');out.textContent='Guardando…';try{await j('/api/tclk',{method:'PUT',headers:{'Content-Type':'application/json','X-Confirm-Action':legacy?'tclk-legacy':'tclk-strict'},body:JSON.stringify({legacy})});await load();out.textContent='Política guardada. La admisión sigue cerrada.'}catch(e){out.textContent='No se pudo confirmar el cambio. '+e.message;await load().catch(()=>{})}}"
+"document.getElementById('tclkLegacy').onclick=()=>setTclk(true);"
+"document.getElementById('tclkStrict').onclick=()=>setTclk(false);"
 "document.getElementById('joinOpen').onclick=async()=>{await j('/api/permit-join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({duration_s:+permit_join_duration_s.value||cfg.permit_join_duration_s})});await load();};"
 "document.getElementById('joinClose').onclick=async()=>{await j('/api/permit-join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({duration_s:0})});await load();};"
 "document.getElementById('timeResync').onclick=()=>postAction('/api/time/resync','Sincronizacion iniciada');"
@@ -1091,7 +1098,7 @@ static const char s_web_index_html[] =
 "async function renameDev(id,name){try{await j('/api/device/rename',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id,new_name:name})});setMsg('Nombre guardado');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function devAction(url,id){try{await j(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id})});setMsg('Accion enviada');await load();}catch(e){setMsg('Error: '+e.message)}}"
 "async function postAction(url,msg,confirmAction){try{const headers={'Content-Type':'application/json'};if(confirmAction)headers['X-Confirm-Action']=confirmAction;await j(url,{method:'POST',headers,body:'{}'});setMsg(msg);setTimeout(()=>load().catch(()=>{}),800)}catch(e){setMsg('Error: '+e.message)}}"
-"populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&!wsLive)load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
+"populateTimezones();setupConfigDirty();showPage();load(true).then(connectWs).catch(e=>setMsg('Error: '+e.message));setInterval(()=>{if(autoRefresh&&(!wsLive||!lastStatus?.zigbee?.ready||pageName()==='actions'))load(false).catch(()=>{})},5000);setInterval(renderAll,1000);"
 "</script><script defer src=\"/ui/firmware.js\"></script></body></html>";
 
 static void web_resp_close_after_send(httpd_req_t *req)
@@ -1549,6 +1556,41 @@ static esp_err_t web_put_config_handler(httpd_req_t *req)
     return web_get_config_handler(req);
 }
 
+static esp_err_t web_put_tclk_handler(httpd_req_t *req)
+{
+    cJSON *body = NULL;
+    if (web_read_json_body(req, &body) != ESP_OK) {
+        return web_send_error_json(req, HTTPD_400_BAD_REQUEST,
+                                   "malformed_json", "Expected JSON object");
+    }
+    const cJSON *value = cJSON_GetObjectItemCaseSensitive(body, "legacy");
+    bool valid = cJSON_GetArraySize(body) == 1 && cJSON_IsBool(value);
+    bool legacy = cJSON_IsTrue(value);
+    cJSON_Delete(body);
+    if (!valid) {
+        return web_send_error_json(req, HTTPD_400_BAD_REQUEST,
+                                   "invalid_policy", "Expected only a boolean legacy field");
+    }
+    if (!gateway_confirms_action(req, legacy ? "tclk-legacy" : "tclk-strict")) {
+        httpd_resp_set_status(req, "409 Conflict");
+        web_resp_close_after_send(req);
+        return httpd_resp_sendstr(req, "Explicit TCLK policy confirmation required");
+    }
+    esp_err_t err = tclk_policy_set(legacy);
+    if (err == ESP_ERR_INVALID_STATE || err == ESP_ERR_TIMEOUT) {
+        httpd_resp_set_status(req, "409 Conflict");
+        web_resp_close_after_send(req);
+        return httpd_resp_sendstr(req, "Espere a que Zigbee esté listo y cierre el join");
+    }
+    if (err != ESP_OK) {
+        return web_send_error_json(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "policy_save_failed", esp_err_to_name(err));
+    }
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "legacy", tclk_policy_legacy());
+    return web_send_json(req, root);
+}
+
 static esp_err_t web_post_permit_join_handler(httpd_req_t *req)
 {
     cJSON *body = NULL;
@@ -1784,6 +1826,10 @@ static esp_err_t web_post_zigbee_factory_reset_handler(httpd_req_t *req)
         httpd_resp_set_hdr(req, "Connection", "close");
         httpd_resp_sendstr(req, "Explicit action confirmation required");
         return ESP_FAIL;
+    }
+    if (tclk_policy_prepare_reset() != ESP_OK) {
+        return web_send_error_json(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "policy_reset_failed", "TCLK reset failed; network preserved");
     }
     web_events_record_action("zigbee_factory_reset", 0, "system");
     nvs_cache_erase();
@@ -2359,8 +2405,10 @@ static esp_err_t web_get_status_handler(httpd_req_t *req)
                            (unsigned long)button_handler_permit_join_remaining_s());
 
     bool zb_ready = zigbee_core_is_ready();
-    web_json_stream_printf(&out, ",\"zigbee\":{\"ready\":%s",
-                           zb_ready ? "true" : "false");
+    web_json_stream_printf(&out, ",\"zigbee\":{\"ready\":%s,\"tclk_legacy\":%s,"
+                           "\"tclk_storage_error\":%s", zb_ready ? "true" : "false",
+                           tclk_policy_legacy() ? "true" : "false",
+                           tclk_policy_storage_error() ? "true" : "false");
     if (zb_ready && esp_zb_lock_acquire(pdMS_TO_TICKS(WEB_ZB_LOCK_WAIT_MS))) {
         esp_zb_ieee_addr_t ext_pan = {0};
         esp_zb_ieee_addr_t coord_ieee = {0};
@@ -2683,6 +2731,14 @@ static esp_err_t start_server(void)
     if (err != ESP_OK) {
         return err;
     }
+
+    const httpd_uri_t tclk_uri = {
+        .uri = "/api/tclk",
+        .method = HTTP_PUT,
+        .handler = web_put_tclk_handler,
+    };
+    err = httpd_register_uri_handler(s_server, &tclk_uri);
+    if (err != ESP_OK) return err;
 
     httpd_uri_t permit_join_uri = {
         .uri = "/api/permit-join",
